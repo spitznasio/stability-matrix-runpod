@@ -55,13 +55,17 @@ run_in() { docker run --rm --entrypoint /bin/bash "$@" 2>&1; }
 contains "torch is Invoke's build" \
     "$(run_in "$IMAGE" -c 'cd /tmp; /opt/venv/bin/python -c "import torch; print(torch.__version__)"')" "2.13.0+cu130"
 arches=$(run_in "$IMAGE" -c '/opt/venv/bin/python -c "import torch; print(torch._C._cuda_getArchFlags())"')
-for arch in sm_80 sm_86 sm_89 sm_90 sm_100 sm_120; do contains "torch supports $arch" "$arches" "$arch"; done
+# No sm_89: PyTorch runs the sm_86 code on RTX 40-series and L4/L40 cards.
+for arch in sm_80 sm_86 sm_90 sm_100 sm_120; do contains "torch supports $arch" "$arches" "$arch"; done
 contains "invokeai imports from Invoke's checkout" \
     "$(run_in "$IMAGE" -c 'cd /tmp; /opt/venv/bin/python -c "import invokeai.version as v; print(v.__file__)"')" \
     "/opt/invokeai/invokeai/version/"
 contains "our apps are invisible to Invoke's Python" \
     "$(run_in "$IMAGE" -c 'cd /tmp; /opt/venv/bin/python -c "import server_admin"')" "ModuleNotFoundError"
 freeze='uv pip freeze --python /opt/venv/bin/python | sort'
+# Pulled first: the build doesn't leave the base in the local image list, and
+# docker run's pull progress would end up in the comparison.
+docker pull -q "$BASE" > /dev/null
 base_packages=$(run_in "$BASE" -c "$freeze")
 [ "$(wc -l <<< "$base_packages")" -gt 100 ] || fail "read the base image's packages" "$base_packages"
 check "Invoke's packages are unchanged" "$(diff <(echo "$base_packages") <(run_in "$IMAGE" -c "$freeze"))" ""

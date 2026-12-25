@@ -147,7 +147,7 @@ RunPod rents RTX PRO 6000 MIG slices. NVML may refuse utilization there, and tod
   - `uv pip freeze` of `/opt/venv` is identical to the base image's.
   - A clean SSH login finds `/opt/venv/bin/python` and `invokeai-web`, and its environment contains no password.
   - A custom-node requirement installs into `/opt/venv` and is present after the container is recreated; one asking for a different torch is refused and InvokeAI still starts.
-  - `torch._C._cuda_getArchFlags()` includes `sm_80`, `sm_86`, `sm_89`, `sm_90`, `sm_100` and `sm_120`.
+  - `torch._C._cuda_getArchFlags()` includes `sm_80`, `sm_86` (also used by RTX 40-series), `sm_90`, `sm_100` and `sm_120`.
   - `docker logs` does not contain the password.
   - `docker stop -t 90` exits cleanly; a restart on the same volume skips setup and the login still works.
 - [ ] **Step 6: Run** `bash -n start-v7.sh scripts/smoke-v7.sh` locally. Expected: no errors. The full build and smoke test run in Task 5.

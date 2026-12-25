@@ -76,7 +76,7 @@ def test_email_username_is_sent_as_email():
 def test_validation_error_does_not_leak_password():
     def server(request):
         if request.url.path == "/api/v1/auth/status":
-            return httpx.Response(200, json={"setup_required": True})
+            return httpx.Response(200, json={"setup_required": True, "multiuser_enabled": True})
         return httpx.Response(422, json={"detail": [{"input": {"password": "s3cret"}}]})
 
     with pytest.raises(RuntimeError) as exc:
@@ -113,3 +113,11 @@ def test_has_admin_without_a_usable_database(tmp_path):
     broken = tmp_path / "broken.db"
     broken.write_text("not a database, just some text that is long enough")
     assert invoke_setup.has_admin(broken) is False
+
+
+def test_refuses_when_sign_in_is_turned_off():
+    def server(request):
+        return httpx.Response(200, json={"setup_required": False, "multiuser_enabled": False})
+
+    with pytest.raises(RuntimeError, match="multiuser"):
+        ensure(server)

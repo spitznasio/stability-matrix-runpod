@@ -67,9 +67,12 @@ def test_cli_refuses_to_start_apps_without_logins(monkeypatch, capsys, action):
     """An SSH session has no passwords in its environment, so starting a
     service from one would bring it up open."""
     monkeypatch.setenv("REQUIRE_LOGIN", "1")
-    monkeypatch.delenv("POD_PASSWORD", raising=False)
+    # RunPod's own terminal has the template's password, but not the logins
+    # that boot works out from it.
+    monkeypatch.setenv("POD_PASSWORD", "pw")
+    monkeypatch.delenv("CODE_SERVER_PASSWORD", raising=False)
     monkeypatch.setattr("sys.argv", ["supervisor", action, "code-server"])
-    monkeypatch.setattr(supervisor.service_manager, "get", lambda key: pytest.fail("must not reach the service"))
+    monkeypatch.setattr(supervisor.subprocess, "Popen", lambda *a, **k: pytest.fail("must not launch"))
     with pytest.raises(SystemExit) as exc:
         supervisor._cli()
     assert exc.value.code == 2

@@ -373,8 +373,8 @@ async def login_submit(
     if (
         config.AUTH_USERNAME
         and config.AUTH_PASSWORD
-        and secrets.compare_digest(username, config.AUTH_USERNAME)
-        and secrets.compare_digest(password, config.AUTH_PASSWORD)
+        and secrets.compare_digest(username.encode(), config.AUTH_USERNAME.encode())
+        and secrets.compare_digest(password.encode(), config.AUTH_PASSWORD.encode())
     ):
         request.session["authenticated"] = True
         logger.info("Login succeeded for user %r", username)

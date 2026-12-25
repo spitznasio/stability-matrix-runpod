@@ -76,4 +76,6 @@ The other names are `code-server`, `civitai-manager`, `onedrive-sync` and `aria2
 
 ## If InvokeAI doesn't start
 
-Open Server Admin's Logs page. If the pod log says InvokeAI "has no administrator", it was kept off the public port on purpose; fix the cause shown there and restart the pod.
+Open Server Admin's Logs page. If the pod log says InvokeAI "has no administrator", it was kept off the public port on purpose; fix the cause shown there and restart the pod. Starting it from Server Admin before then runs it privately, so its public link won't work.
+
+This image doesn't allow `multiuser: false` or an external database, because it can't then confirm that InvokeAI needs a login.

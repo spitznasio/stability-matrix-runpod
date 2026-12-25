@@ -12,6 +12,8 @@ on:
       - pod-service
       - requirements-apps.txt
       - scripts/smoke-v7.sh
+      - 'download_from_*.py'
+      - 'upload_*.py'
       - 'civitai_manager/**'
       - 'onedrive_sync_manager/**'
       - 'server_admin/**'
@@ -74,5 +76,5 @@ jobs:
           docker push "$tag"
           docker tag "$tag" "$IMAGE:v7"
           docker push "$IMAGE:v7"
-          size=$(docker manifest inspect "$tag" | jq '[.layers[].size] | add / 1e9 * 100 | round / 100')
+          size=$(docker manifest inspect "$tag" | jq '[.layers[].size] | add / 1e9 * 100 | round / 100' || echo unknown)
           echo "Pushed \`$tag\` and \`$IMAGE:v7\`: $size GB compressed" >> "$GITHUB_STEP_SUMMARY"

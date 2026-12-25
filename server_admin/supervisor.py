@@ -13,7 +13,7 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -21,6 +21,7 @@ import psutil
 from starlette.concurrency import run_in_threadpool
 
 from . import config
+from .invoke_setup import has_admin
 
 STATE_DIR = Path(os.environ.get("SERVER_ADMIN_STATE_DIR", "/tmp/server-admin"))
 LOG_DIR = STATE_DIR / "logs"
@@ -38,6 +39,11 @@ class ServiceSpec:
     stop_timeout: int = 60
     cwd: str | None = None
     env_overrides: dict[str, str] = field(default_factory=dict)
+    # Variables that must be set before the v7 image will start the service,
+    # because without them it would run with no login (or not work at all).
+    required_env: tuple[str, ...] = ()
+    # Evaluated at each start, on top of env_overrides.
+    start_env: Callable[[], dict[str, str]] | None = None
 
     @property
     def pid_file(self) -> Path:
@@ -58,6 +64,14 @@ def build_services(env: Mapping[str, str]) -> dict[str, ServiceSpec]:
     apps_dir = env.get("APPS_DIR", "/opt")
     uvicorn = env.get("UVICORN_EXECUTABLE", "uvicorn")
     code_server_password = env.get("CODE_SERVER_PASSWORD")
+    require_login = bool(env.get("REQUIRE_LOGIN"))
+    invoke_db = Path(env.get("INVOKEAI_ROOT", "/workspace/invokeai")) / "databases" / "invokeai.db"
+
+    def private_until_claimed() -> dict[str, str]:
+        # The first visitor to a new InvokeAI v7 becomes its administrator, so
+        # however it gets started, it stays off the public port until it has one.
+        return {} if has_admin(invoke_db) else {"INVOKEAI_HOST": "127.0.0.1"}
+
     return {
         "invokeai": ServiceSpec(
             key="invokeai",
@@ -71,6 +85,7 @@ def build_services(env: Mapping[str, str]) -> dict[str, ServiceSpec]:
                 "INVOKEAI_HOST": env.get("INVOKEAI_HOST", "0.0.0.0"),
                 "INVOKEAI_PORT": env.get("INVOKEAI_PORT", "9090"),
             },
+            start_env=private_until_claimed if require_login else None,
         ),
         "code-server": ServiceSpec(
             key="code-server",
@@ -84,7 +99,11 @@ def build_services(env: Mapping[str, str]) -> dict[str, ServiceSpec]:
                 "--disable-telemetry",
                 "/workspace",
             ],
-            match_pattern=r"code-server",
+            # Not a bare "code-server": that also matches this supervisor's own
+            # `start code-server` command, which then adopted itself as the
+            # running service and launched nothing.
+            match_pattern=r"code-server.* --bind-addr",
+            required_env=("CODE_SERVER_PASSWORD",),
             # Passed through the environment, never as an argument, so it can't
             # be read from the process list.
             env_overrides={"PASSWORD": code_server_password} if code_server_password else {},
@@ -105,6 +124,13 @@ def build_services(env: Mapping[str, str]) -> dict[str, ServiceSpec]:
             # Deliberately specific (not a bare "uvicorn" match) so this never
             # adopts/kills a different uvicorn process in the same container.
             match_pattern=r"civitai_manager\.main:app",
+            required_env=(
+                "CIVITAI_MANAGER_USERNAME",
+                "CIVITAI_MANAGER_PASSWORD",
+                "INVOKE_ADMIN_USERNAME",
+                "INVOKE_ADMIN_PASSWORD",
+                "ARIA2_RPC_SECRET",
+            ),
         ),
         "onedrive-sync": ServiceSpec(
             key="onedrive-sync",
@@ -145,6 +171,7 @@ def build_services(env: Mapping[str, str]) -> dict[str, ServiceSpec]:
                 "--allow-overwrite=true",
             ],
             match_pattern=r"aria2c.*--enable-rpc",
+            required_env=("ARIA2_RPC_SECRET",),
         ),
     }
 
@@ -159,6 +186,10 @@ class ServiceStatus:
     uptime_s: float | None
     desired: str = "stopped"
     crashed: bool = False
+
+
+class LoginNotConfigured(RuntimeError):
+    """Starting the service now would bring it up without its login."""
 
 
 class ManagedService:
@@ -190,7 +221,15 @@ class ManagedService:
         desired = self._read_desired(default_if_missing="running")
         return ServiceStatus(running=True, pid=pid, uptime_s=self._uptime(pid), desired=desired, crashed=False)
 
+    def _check_login(self) -> None:
+        if not os.environ.get("REQUIRE_LOGIN"):
+            return
+        missing = [key for key in self.spec.required_env if not os.environ.get(key, "").strip()]
+        if missing:
+            raise LoginNotConfigured(f"{self.spec.display_name} was not started: {', '.join(missing)} not set")
+
     def start(self) -> ServiceStatus:
+        self._check_login()
         current = self.status()
         if current.running:
             self._write_desired("running")
@@ -205,7 +244,7 @@ class ManagedService:
             stdin=subprocess.DEVNULL,
             start_new_session=True,
             cwd=self.spec.cwd,
-            env={**os.environ, **self.spec.env_overrides},
+            env={**os.environ, **self.spec.env_overrides, **(self.spec.start_env() if self.spec.start_env else {})},
         )
         self._write_pid(proc.pid)
         self._write_desired("running")
@@ -238,6 +277,7 @@ class ManagedService:
         return ServiceStatus(running=False, pid=None, uptime_s=None, desired="stopped", crashed=False)
 
     def restart(self) -> ServiceStatus:
+        self._check_login()  # before stopping it, so a refusal changes nothing
         self.stop()
         return self.start()
 
@@ -368,7 +408,11 @@ class ServiceManager:
         recovered = []
         for key, status in self.all_statuses().items():
             if status.crashed and key in config.AUTO_RESTART_SERVICES:
-                self._services[key].start()
+                try:
+                    self._services[key].start()
+                except LoginNotConfigured as exc:
+                    print(f"[server-admin] {exc}", file=sys.stderr)
+                    continue
                 recovered.append(key)
         return recovered
 
@@ -397,18 +441,18 @@ def _cli() -> None:
         raise SystemExit(2)
 
     action, key = sys.argv[1], sys.argv[2]
-    if action in {"start", "restart"} and os.environ.get("REQUIRE_LOGIN") and not os.environ.get("POD_PASSWORD"):
-        # The v7 image keeps passwords out of SSH sessions. Starting a service
-        # from one would bring it up without its login.
-        print(f"logins are not loaded in this shell; use: pod-service {action} {key}", file=sys.stderr)
-        raise SystemExit(2)
     try:
         svc = service_manager.get(key)
     except KeyError:
         print(f"unknown service key: {key!r} (known: {', '.join(SERVICES)})", file=sys.stderr)
         raise SystemExit(2)
 
-    result = getattr(svc, action)()
+    try:
+        result = getattr(svc, action)()
+    except LoginNotConfigured as exc:
+        # Terminals don't have the logins that boot works out; pod-service does.
+        print(f"{exc}. Logins are not loaded in this shell; use: pod-service {action} {key}", file=sys.stderr)
+        raise SystemExit(2)
     print(result)
 
 

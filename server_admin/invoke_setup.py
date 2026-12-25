@@ -58,7 +58,10 @@ def ensure_admin(
                 raise TimeoutError(f"InvokeAI did not answer within {timeout_s:g} seconds")
             time.sleep(POLL_INTERVAL_S)
 
-        if not response.json()["setup_required"]:
+        status = response.json()
+        if not status["multiuser_enabled"]:
+            raise RuntimeError("sign-in is turned off (multiuser: false in invokeai.yaml), which this image doesn't allow")
+        if not status["setup_required"]:
             return False
 
         name_field = "email" if "@" in username else "username"

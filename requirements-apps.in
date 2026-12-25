@@ -7,7 +7,6 @@ python-multipart
 itsdangerous
 psutil
 nvidia-ml-py
-passlib[bcrypt]
 bcrypt
 cachetools
 bleach

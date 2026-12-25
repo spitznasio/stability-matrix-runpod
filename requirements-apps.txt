@@ -26,7 +26,6 @@ markupsafe==3.0.4
 msal==1.40.0
 nvidia-ml-py==13.620.70
 opentelemetry-api==1.46.2
-passlib==1.9.6
 psutil==7.2.2
 pycparser==3.12
 pydantic==2.14.4

@@ -25,6 +25,16 @@ shutdown() {
 }
 trap shutdown TERM INT
 
+# A container restarted after a crash keeps /tmp, and old PID files could point
+# at unrelated processes.
+rm -f /tmp/server-admin/*.pid
+
+if ! { mkdir -p /workspace/server-admin && touch /workspace/server-admin/.write-test; }; then
+    log "/workspace is not writable, so nothing can be saved. Check the pod's volume. Not starting any service."
+    exit 1
+fi
+rm -f /workspace/server-admin/.write-test
+
 # --- Settings and logins -----------------------------------------------------
 # Values saved on Server Admin's Environment page win over the template's.
 if [ -f /workspace/server-admin/env-overrides.env ]; then
@@ -112,18 +122,19 @@ if [ -s "$requirements" ]; then
 fi
 
 # The first visitor to a new InvokeAI becomes its administrator, and the proxy
-# URL is public. Until an administrator exists, listen on loopback only.
-invoke_ready=yes
-if ! "$APPS_PYTHON" -m server_admin.invoke_setup --check; then
+# URL is public. The supervisor keeps InvokeAI on loopback until an
+# administrator exists, so start it, create one, then start it again publicly.
+has_admin() { "$APPS_PYTHON" -m server_admin.invoke_setup --check; }
+if ! has_admin; then
     log "First InvokeAI start: creating the administrator privately"
-    INVOKEAI_HOST=127.0.0.1 service_ctl start invokeai
-    "$APPS_PYTHON" -m server_admin.invoke_setup || invoke_ready=no
+    service_ctl start invokeai
+    "$APPS_PYTHON" -m server_admin.invoke_setup
     service_ctl stop invokeai
 fi
-if [ "$invoke_ready" = yes ]; then
+if has_admin; then
     service_ctl start invokeai
 else
-    log "InvokeAI was left stopped because it has no administrator. See its log in Server Admin."
+    log "InvokeAI was left stopped because it has no administrator (see above). Fix the cause, then restart the pod."
 fi
 
 service_ctl start civitai-manager

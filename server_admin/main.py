@@ -16,7 +16,7 @@ from . import config, env_vars
 from .formatting import format_bytes, format_rate, format_uptime, sparkline_points
 from .logs import log_file_path, search_log, tail_log
 from .severity import compute_health
-from .supervisor import SERVICES, monitor_loop, service_manager
+from .supervisor import SERVICES, LoginNotConfigured, monitor_loop, service_manager
 from .telemetry import broadcast, gpu as gpu_telemetry, health as health_telemetry, history
 from .telemetry.gpu import get_gpu_telemetry
 from .telemetry.network import get_network_telemetry
@@ -91,8 +91,8 @@ async def login_submit(
     if (
         config.AUTH_USERNAME
         and config.AUTH_PASSWORD
-        and secrets.compare_digest(username, config.AUTH_USERNAME)
-        and secrets.compare_digest(password, config.AUTH_PASSWORD)
+        and secrets.compare_digest(username.encode(), config.AUTH_USERNAME.encode())
+        and secrets.compare_digest(password.encode(), config.AUTH_PASSWORD.encode())
     ):
         request.session["authenticated"] = True
         return RedirectResponse(url=next, status_code=303)
@@ -314,7 +314,10 @@ async def services_control(request: Request, key: str, action: str):
     except KeyError:
         return render_error(request, f"Unknown service: {key}", status_code=404)
 
-    await run_in_threadpool(getattr(svc, action))
+    try:
+        await run_in_threadpool(getattr(svc, action))
+    except LoginNotConfigured as exc:
+        return render_error(request, f"{exc}. Set it on the Environment page, or restart the pod.")
     return templates.TemplateResponse(request, "_services_list.html", {"services": _service_rows()})
 
 

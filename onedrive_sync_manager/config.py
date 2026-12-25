@@ -1,9 +1,7 @@
 import os
 import secrets
 
-from passlib.context import CryptContext
-
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+import bcrypt
 
 AUTH_USERNAME = os.environ.get("ONEDRIVE_MANAGER_USERNAME")
 AUTH_PASSWORD_HASH = os.environ.get("ONEDRIVE_MANAGER_PASSWORD_HASH")
@@ -57,4 +55,8 @@ def validate_required_oauth_config() -> None:
 def verify_password(plain_password: str) -> bool:
     if not AUTH_PASSWORD_HASH:
         return False
-    return pwd_context.verify(plain_password, AUTH_PASSWORD_HASH)
+    try:
+        # bcrypt only ever used the first 72 bytes; newer versions reject more.
+        return bcrypt.checkpw(plain_password.encode()[:72], AUTH_PASSWORD_HASH.encode())
+    except ValueError:  # not a bcrypt hash
+        return False
