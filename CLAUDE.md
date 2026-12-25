@@ -47,6 +47,17 @@ gh run view <run-id>
 ~/.local/bin/runpodctl pod stop <pod-id>
 ```
 
+## InvokeAI v7 image
+
+`Dockerfile.v7` + `start-v7.sh` build a separate, fresh-install v7 image (`:v7`, any NVIDIA GPU from Turing onward) through `.github/workflows/build-v7.yml`, which pushes only after `scripts/smoke-v7.sh` passes. User guide: [README-V7.md](README-V7.md). The architecture notes below describe the v6 images; v7 differs on purpose:
+
+- **Base is Invoke's own image**, not `runpod/pytorch`: it has the release's locked dependencies and is less than half the size. To upgrade, change the tag and digest in `FROM`, and re-check `/api/v1/auth/*` and the `users` table that `server_admin/invoke_setup.py` relies on.
+- **Two Python environments, never mixed:** `/opt/venv` is Invoke's and must not change; `/opt/apps-venv` is ours (`requirements-apps.txt`, compiled from `requirements-apps.in`). Apps live in `/opt/apps`. Never set `PYTHONPATH`: with `/opt` on it, the `/opt/invokeai` checkout can shadow the `invokeai` package.
+- **Every service needs a login.** `server_admin/credentials.py` resolves them at boot from `POD_USERNAME` / `POD_PASSWORD`. SSH sessions deliberately lack secrets, so services are restarted there with `pod-service`; the supervisor CLI refuses otherwise (`REQUIRE_LOGIN`).
+- **InvokeAI listens on 127.0.0.1 until it has an administrator**, because the first visitor to a new v7 server becomes one.
+- **Data is in `/workspace/invokeai7`.** Never point v7 at `/workspace/invokeai`: it converts a v6 database irreversibly.
+- `server_admin/` and `civitai_manager/` are shared with the v6 images. With the v7 variables unset they must behave as v6.
+
 ## Architecture Notes
 
 ### Two-stage PyTorch install (critical, 5090 only)

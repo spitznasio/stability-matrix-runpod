@@ -1,5 +1,7 @@
 # InvokeAI on RunPod (5090 & 4090)
 
+**Looking for InvokeAI v7?** One image covers nearly every NVIDIA GPU: see [README-V7.md](README-V7.md). This page covers the v6 images.
+
 Run **InvokeAI** (Stable Diffusion), **code-server** (VS Code), and a **CivitAI Model Manager** together on RunPod's RTX 5090 or 4090 GPUs. The Docker image is built and deployed automatically — just point a RunPod template at it and start a pod.
 
 **Features:**
@@ -260,6 +262,7 @@ Two Dockerfiles for different GPUs:
 | --- | --- | --- | --- | --- |
 | `stability-matrix-runpod:main` | RTX 5090 (Blackwell) | 2.9.1 | 13.0 | Supports sm_120 compute capability |
 | `stability-matrix-runpod:main-4090` | RTX 4090 (Ada) | 2.7.1 | 12.8.1 | Stable, widely used |
+| `stability-matrix-runpod:v7` | Any NVIDIA GPU from Turing onward | 2.13.0 | 13.0 | InvokeAI v7; built by `build-v7.yml`, see [README-V7.md](README-V7.md) |
 
 ### Build & deploy
 

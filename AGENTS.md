@@ -4,9 +4,10 @@ This file helps AI coding agents work effectively in this repository.
 
 ## Scope
 
-- This repo builds and publishes two Docker images for RunPod:
+- This repo builds and publishes three Docker images for RunPod:
   - `Dockerfile` -> RTX 5090 image tag `:main` (builds on every push to `main`)
   - `Dockerfile.4090` -> RTX 4090 image tag `:main-4090` (manual `workflow_dispatch` only)
+  - `Dockerfile.v7` -> InvokeAI v7 image tag `:v7` ([build-v7.yml](.github/workflows/build-v7.yml)); see "InvokeAI v7 image" in [CLAUDE.md](CLAUDE.md)
 - Runtime stack: InvokeAI + code-server + CivitAI Manager (FastAPI, port 8000) + Server Admin (FastAPI, port 8001) + OneDrive Sync Manager (port 8002), all launched by [start.sh](start.sh) through a process supervisor ([server_admin/supervisor.py](server_admin/supervisor.py)).
 
 Start with [CLAUDE.md](CLAUDE.md) for architecture and operational context.
@@ -21,7 +22,7 @@ Start with [CLAUDE.md](CLAUDE.md) for architecture and operational context.
 
 ## Build, Test, and Validation
 
-- There is no formal test/lint suite in this repo.
+- Tests: `source .venv/bin/activate && python -m pytest -q`. The v7 image is checked by [scripts/smoke-v7.sh](scripts/smoke-v7.sh) in GitHub Actions.
 - Primary validation is Docker build success and runtime sanity.
 - CI is defined in [.github/workflows/build.yml](.github/workflows/build.yml):
   - Push to `main` builds and pushes both image variants.
