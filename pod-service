@@ -1,0 +1,9 @@
+#!/bin/bash
+# Starts, stops or restarts one of the pod's services from any shell, with the
+# full boot environment (including logins) that SSH sessions don't have.
+#   pod-service <start|stop|restart|status> <invokeai|code-server|civitai-manager|onedrive-sync|aria2-rpc>
+set -a
+# shellcheck disable=SC1091
+source /run/pod-environment || exit 1
+set +a
+exec /opt/apps-venv/bin/python -m server_admin.supervisor "$@"

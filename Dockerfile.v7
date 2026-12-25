@@ -1,0 +1,68 @@
+# InvokeAI v7 for RunPod Pods, on any NVIDIA GPU from Turing onward.
+#
+# Built on Invoke's own image: it carries the exact dependency versions the
+# release was locked and tested with, and is less than half the size of
+# runpod/pytorch. Needs an R580+ driver (RunPod's CUDA 13.0 filter).
+#
+# Two Python environments that must never be mixed:
+#   /opt/venv       Invoke's. Nothing in this file may change it.
+#   /opt/apps-venv  Ours: Server Admin, CivitAI Manager, OneDrive Sync.
+# PYTHONPATH stays unset. /opt/invokeai is a source checkout, so PYTHONPATH=/opt
+# (the v6 images' setting) could make Python import the wrong `invokeai`.
+FROM ghcr.io/invoke-ai/invokeai:v7.0.1-cuda@sha256:ac03022a5e72a8d0d8ac642d3bde7b59dd2829305c29f6fa42456c91e71baef4
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+# The base image tells apt to keep downloaded packages, hence `apt-get clean`.
+# Host keys are removed so every pod generates its own.
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        aria2 curl nano openssh-server tini unzip \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_*
+
+ARG CODE_SERVER_VERSION=4.151.0
+ARG CODE_SERVER_SHA256=e1b6f213383e0c5021ee5652a68769b99879fbdcc01cc0eac01a16967143be01
+RUN curl -fsSL -o /tmp/code-server.deb \
+        "https://github.com/coder/code-server/releases/download/v${CODE_SERVER_VERSION}/code-server_${CODE_SERVER_VERSION}_amd64.deb" \
+    && echo "${CODE_SERVER_SHA256}  /tmp/code-server.deb" | sha256sum -c - \
+    && dpkg -i /tmp/code-server.deb \
+    && rm /tmp/code-server.deb
+
+RUN curl -fsSL -o /tmp/awscli.zip https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip \
+    && unzip -q /tmp/awscli.zip -d /tmp \
+    && /tmp/aws/install \
+    && rm -rf /tmp/awscli.zip /tmp/aws
+
+COPY requirements-apps.txt /opt/requirements-apps.txt
+RUN uv venv --python 3.12 /opt/apps-venv \
+    && uv pip install --no-cache --python /opt/apps-venv/bin/python -r /opt/requirements-apps.txt \
+    && echo /opt/apps > "$(/opt/apps-venv/bin/python -c 'import site; print(site.getsitepackages()[0])')/apps.pth" \
+    && uv pip freeze --python /opt/venv/bin/python --exclude-editable | grep -v 'file://' > /opt/invoke-constraints.txt
+
+COPY civitai_manager /opt/apps/civitai_manager
+COPY onedrive_sync_manager /opt/apps/onedrive_sync_manager
+COPY server_admin /opt/apps/server_admin
+COPY download_from_civitai.py download_from_s3_skip_existing.py upload_images_to_s3.py upload_models_to_s3.py /opt/apps/tools/
+COPY pod-service /usr/local/bin/pod-service
+COPY start-v7.sh /start-v7.sh
+
+# REQUIRE_LOGIN makes the supervisor refuse to start a service without logins.
+# Invoke compresses responses on its event loop; level 1 keeps it responsive.
+# MALLOC_MMAP_THRESHOLD_ returns freed model memory to the system promptly.
+ENV APPS_DIR=/opt/apps \
+    UVICORN_EXECUTABLE=/opt/apps-venv/bin/uvicorn \
+    INVOKEAI_EXECUTABLE=/opt/venv/bin/invokeai-web \
+    INVOKEAI_ROOT=/workspace/invokeai7 \
+    INVOKEAI_HOST=0.0.0.0 \
+    INVOKEAI_PORT=9090 \
+    INVOKEAI_HTTP_COMPRESSION_LEVEL=1 \
+    HF_HOME=/workspace/.cache/huggingface \
+    MALLOC_MMAP_THRESHOLD_=1048576 \
+    NVIDIA_DRIVER_CAPABILITIES=all \
+    REQUIRE_LOGIN=1
+
+WORKDIR /workspace
+EXPOSE 8000 8001 8002 8080 9090 22
+ENTRYPOINT ["/usr/bin/tini", "--", "/start-v7.sh"]
+CMD []

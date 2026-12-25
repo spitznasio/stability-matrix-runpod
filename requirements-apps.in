@@ -1,0 +1,15 @@
+fastapi
+uvicorn[standard]
+jinja2
+httpx
+msal
+python-multipart
+itsdangerous
+psutil
+nvidia-ml-py
+passlib[bcrypt]
+bcrypt
+cachetools
+bleach
+boto3
+pyyaml

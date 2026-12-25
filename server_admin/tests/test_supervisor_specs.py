@@ -1,4 +1,6 @@
-from server_admin import env_vars
+import pytest
+
+from server_admin import env_vars, supervisor
 from server_admin.supervisor import build_services
 from server_admin.telemetry import health
 
@@ -58,3 +60,17 @@ def test_v7_vars_registered():
 
 def test_onedrive_health_is_checked():
     assert health.HEALTH_TARGETS["onedrive-sync"][0] == "http://127.0.0.1:8002/health"
+
+
+@pytest.mark.parametrize("action", ["start", "restart"])
+def test_cli_refuses_to_start_apps_without_logins(monkeypatch, capsys, action):
+    """An SSH session has no passwords in its environment, so starting a
+    service from one would bring it up open."""
+    monkeypatch.setenv("REQUIRE_LOGIN", "1")
+    monkeypatch.delenv("POD_PASSWORD", raising=False)
+    monkeypatch.setattr("sys.argv", ["supervisor", action, "code-server"])
+    monkeypatch.setattr(supervisor.service_manager, "get", lambda key: pytest.fail("must not reach the service"))
+    with pytest.raises(SystemExit) as exc:
+        supervisor._cli()
+    assert exc.value.code == 2
+    assert "pod-service" in capsys.readouterr().err

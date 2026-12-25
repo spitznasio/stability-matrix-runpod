@@ -397,6 +397,11 @@ def _cli() -> None:
         raise SystemExit(2)
 
     action, key = sys.argv[1], sys.argv[2]
+    if action in {"start", "restart"} and os.environ.get("REQUIRE_LOGIN") and not os.environ.get("POD_PASSWORD"):
+        # The v7 image keeps passwords out of SSH sessions. Starting a service
+        # from one would bring it up without its login.
+        print(f"logins are not loaded in this shell; use: pod-service {action} {key}", file=sys.stderr)
+        raise SystemExit(2)
     try:
         svc = service_manager.get(key)
     except KeyError:

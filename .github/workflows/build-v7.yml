@@ -1,0 +1,78 @@
+name: Build InvokeAI v7 image
+
+# Separate from build.yml so the v6 images are never rebuilt or retagged here.
+# The image is pushed only after scripts/smoke-v7.sh passes.
+on:
+  workflow_dispatch:
+  push:
+    branches: [invokeai-v7]
+    paths:
+      - Dockerfile.v7
+      - start-v7.sh
+      - pod-service
+      - requirements-apps.txt
+      - scripts/smoke-v7.sh
+      - 'civitai_manager/**'
+      - 'onedrive_sync_manager/**'
+      - 'server_admin/**'
+      - .github/workflows/build-v7.yml
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: build-v7-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/stability-matrix-runpod
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements-apps.txt -r server_admin/requirements-test.txt
+      - run: python -m pytest -q
+      - run: shellcheck -S warning start-v7.sh pod-service scripts/smoke-v7.sh
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: false
+          swap-storage: false
+
+      - uses: actions/checkout@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Plain `docker build`: the image has to be in the local engine for the
+      # smoke test, and this way the exact image tested is the one pushed.
+      - name: Build
+        run: docker build --platform linux/amd64 -f Dockerfile.v7 -t "$IMAGE:v7-${GITHUB_SHA::7}" .
+
+      - name: Smoke test
+        run: scripts/smoke-v7.sh "$IMAGE:v7-${GITHUB_SHA::7}"
+
+      - name: Push
+        run: |
+          tag="$IMAGE:v7-${GITHUB_SHA::7}"
+          docker push "$tag"
+          docker tag "$tag" "$IMAGE:v7"
+          docker push "$IMAGE:v7"
+          size=$(docker manifest inspect "$tag" | jq '[.layers[].size] | add / 1e9 * 100 | round / 100')
+          echo "Pushed \`$tag\` and \`$IMAGE:v7\`: $size GB compressed" >> "$GITHUB_STEP_SUMMARY"
