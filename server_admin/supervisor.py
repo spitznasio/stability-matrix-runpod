@@ -13,6 +13,7 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -51,92 +52,104 @@ class ServiceSpec:
         return STATE_DIR / f"{self.key}.desired"
 
 
-SERVICES: dict[str, ServiceSpec] = {
-    "invokeai": ServiceSpec(
-        key="invokeai",
-        display_name="InvokeAI",
-        start_cmd=["/usr/local/bin/invokeai-web"],
-        match_pattern=r"invokeai-web",
-        # Ensure SSH/manual supervisor restarts keep the same externally
-        # reachable/networked behavior as container boot defaults.
-        env_overrides={
-            "INVOKEAI_ROOT": os.environ.get("INVOKEAI_ROOT", "/workspace/invokeai"),
-            "INVOKEAI_HOST": os.environ.get("INVOKEAI_HOST", "0.0.0.0"),
-            "INVOKEAI_PORT": os.environ.get("INVOKEAI_PORT", "9090"),
-        },
-    ),
-    "code-server": ServiceSpec(
-        key="code-server",
-        display_name="code-server",
-        start_cmd=[
-            "code-server",
-            "--bind-addr",
-            "0.0.0.0:8080",
-            "--auth",
-            "none",
-            "--disable-telemetry",
-            "/workspace",
-        ],
-        match_pattern=r"code-server",
-    ),
-    "civitai-manager": ServiceSpec(
-        key="civitai-manager",
-        display_name="CivitAI Manager",
-        start_cmd=[
-            "uvicorn",
-            "civitai_manager.main:app",
-            "--app-dir",
-            "/opt",
-            "--host",
-            "0.0.0.0",
-            "--port",
-            "8000",
-        ],
-        # Deliberately specific (not a bare "uvicorn" match) so this never
-        # adopts/kills a different uvicorn process in the same container.
-        match_pattern=r"civitai_manager\.main:app",
-    ),
-    "onedrive-sync": ServiceSpec(
-        key="onedrive-sync",
-        display_name="OneDrive Sync Manager",
-        start_cmd=[
-            "uvicorn",
-            "onedrive_sync_manager.main:app",
-            "--app-dir",
-            "/opt",
-            "--host",
-            "0.0.0.0",
-            "--port",
-            "8002",
-        ],
-        # Deliberately specific (not a bare "uvicorn" match) so this never
-        # adopts/kills a different uvicorn process in the same container.
-        match_pattern=r"onedrive_sync_manager\.main:app",
-    ),
-    "aria2-rpc": ServiceSpec(
-        key="aria2-rpc",
-        display_name="aria2 (download daemon)",
-        start_cmd=[
-            "aria2c",
-            "--enable-rpc",
-            "--rpc-listen-all=false",
-            "--rpc-listen-port=6800",
-            f"--rpc-secret={os.environ.get('ARIA2_RPC_SECRET', '')}",
-            "--dir=/workspace/civitai-downloads",
-            "--continue=true",
-            "--max-connection-per-server=16",
-            "--split=16",
-            "--min-split-size=1M",
-            "--max-concurrent-downloads=3",
-            "--max-tries=5",
-            "--retry-wait=5",
-            "--save-session=/tmp/server-admin/aria2.session",
-            "--save-session-interval=30",
-            "--allow-overwrite=true",
-        ],
-        match_pattern=r"aria2c.*--enable-rpc",
-    ),
-}
+def build_services(env: Mapping[str, str]) -> dict[str, ServiceSpec]:
+    """The managed services. Defaults are the v6 images' layout; the v7 image
+    sets the variables read here (see Dockerfile.v7)."""
+    apps_dir = env.get("APPS_DIR", "/opt")
+    uvicorn = env.get("UVICORN_EXECUTABLE", "uvicorn")
+    code_server_password = env.get("CODE_SERVER_PASSWORD")
+    return {
+        "invokeai": ServiceSpec(
+            key="invokeai",
+            display_name="InvokeAI",
+            start_cmd=[env.get("INVOKEAI_EXECUTABLE", "/usr/local/bin/invokeai-web")],
+            match_pattern=r"invokeai-web",
+            # Ensure SSH/manual supervisor restarts keep the same externally
+            # reachable/networked behavior as container boot defaults.
+            env_overrides={
+                "INVOKEAI_ROOT": env.get("INVOKEAI_ROOT", "/workspace/invokeai"),
+                "INVOKEAI_HOST": env.get("INVOKEAI_HOST", "0.0.0.0"),
+                "INVOKEAI_PORT": env.get("INVOKEAI_PORT", "9090"),
+            },
+        ),
+        "code-server": ServiceSpec(
+            key="code-server",
+            display_name="code-server",
+            start_cmd=[
+                "code-server",
+                "--bind-addr",
+                "0.0.0.0:8080",
+                "--auth",
+                "password" if code_server_password else "none",
+                "--disable-telemetry",
+                "/workspace",
+            ],
+            match_pattern=r"code-server",
+            # Passed through the environment, never as an argument, so it can't
+            # be read from the process list.
+            env_overrides={"PASSWORD": code_server_password} if code_server_password else {},
+        ),
+        "civitai-manager": ServiceSpec(
+            key="civitai-manager",
+            display_name="CivitAI Manager",
+            start_cmd=[
+                uvicorn,
+                "civitai_manager.main:app",
+                "--app-dir",
+                apps_dir,
+                "--host",
+                "0.0.0.0",
+                "--port",
+                "8000",
+            ],
+            # Deliberately specific (not a bare "uvicorn" match) so this never
+            # adopts/kills a different uvicorn process in the same container.
+            match_pattern=r"civitai_manager\.main:app",
+        ),
+        "onedrive-sync": ServiceSpec(
+            key="onedrive-sync",
+            display_name="OneDrive Sync Manager",
+            start_cmd=[
+                uvicorn,
+                "onedrive_sync_manager.main:app",
+                "--app-dir",
+                apps_dir,
+                "--host",
+                "0.0.0.0",
+                "--port",
+                "8002",
+            ],
+            # Deliberately specific (not a bare "uvicorn" match) so this never
+            # adopts/kills a different uvicorn process in the same container.
+            match_pattern=r"onedrive_sync_manager\.main:app",
+        ),
+        "aria2-rpc": ServiceSpec(
+            key="aria2-rpc",
+            display_name="aria2 (download daemon)",
+            start_cmd=[
+                "aria2c",
+                "--enable-rpc",
+                "--rpc-listen-all=false",
+                "--rpc-listen-port=6800",
+                f"--rpc-secret={env.get('ARIA2_RPC_SECRET', '')}",
+                "--dir=/workspace/civitai-downloads",
+                "--continue=true",
+                "--max-connection-per-server=16",
+                "--split=16",
+                "--min-split-size=1M",
+                "--max-concurrent-downloads=3",
+                "--max-tries=5",
+                "--retry-wait=5",
+                "--save-session=/tmp/server-admin/aria2.session",
+                "--save-session-interval=30",
+                "--allow-overwrite=true",
+            ],
+            match_pattern=r"aria2c.*--enable-rpc",
+        ),
+    }
+
+
+SERVICES: dict[str, ServiceSpec] = build_services(os.environ)
 
 
 @dataclass

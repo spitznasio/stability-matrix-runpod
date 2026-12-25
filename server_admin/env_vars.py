@@ -39,6 +39,42 @@ class EnvVarSpec:
 
 
 REGISTRY: list[EnvVarSpec] = [
+    # --- Logins (v7 image) ---
+    # Resolved once at boot by credentials.py, so a change needs a pod restart.
+    EnvVarSpec(
+        key="POD_USERNAME",
+        category="Logins (v7 image)",
+        description="Login username for every app that has no username of its own.",
+        default="admin",
+        owner_service=None,
+    ),
+    EnvVarSpec(
+        key="POD_PASSWORD",
+        category="Logins (v7 image)",
+        description="Login password for every app that has no password of its own. Generated on first boot if unset.",
+        sensitive=True,
+        owner_service=None,
+    ),
+    EnvVarSpec(
+        key="CODE_SERVER_PASSWORD",
+        category="Logins (v7 image)",
+        description="Login password for code-server.",
+        sensitive=True,
+        owner_service=None,
+    ),
+    EnvVarSpec(
+        key="INVOKE_ADMIN_USERNAME",
+        category="Logins (v7 image)",
+        description="InvokeAI administrator that CivitAI Manager signs in as. Created on first boot; changing it here does not rename the account.",
+        owner_service=None,
+    ),
+    EnvVarSpec(
+        key="INVOKE_ADMIN_PASSWORD",
+        category="Logins (v7 image)",
+        description="Password for that account. If you change it inside InvokeAI, change it here too.",
+        sensitive=True,
+        owner_service=None,
+    ),
     # --- CivitAI Manager ---
     EnvVarSpec(
         key="CIVITAI_API_TOKEN",

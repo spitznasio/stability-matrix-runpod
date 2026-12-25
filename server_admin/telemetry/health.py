@@ -13,6 +13,7 @@ HEALTH_TARGETS = {
     "invokeai": ("http://127.0.0.1:9090/", 2.0),
     "code-server": ("http://127.0.0.1:8080/", 2.0),
     "civitai-manager": ("http://127.0.0.1:8000/health", 2.0),
+    "onedrive-sync": ("http://127.0.0.1:8002/health", 2.0),
 }
 HEALTH_INTERVAL_S = 15
 
