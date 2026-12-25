@@ -26,6 +26,12 @@ USERNAME_KEYS = (
 )
 
 
+@pytest.fixture(autouse=True)
+def fast_bcrypt(monkeypatch):
+    gensalt = bcrypt.gensalt
+    monkeypatch.setattr(credentials.bcrypt, "gensalt", lambda: gensalt(4))
+
+
 def run_cli(path, **env):
     return subprocess.run(
         [sys.executable, "-m", "server_admin.credentials"],

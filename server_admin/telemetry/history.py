@@ -93,7 +93,8 @@ def record(system: dict, network: dict, diskio: dict, gpu: dict) -> None:
     service_vram_mb: dict[str, float] = {}
     if gpu["available"]:
         for g in gpu["gpus"]:
-            _gpu_series.setdefault(g["index"], TieredSeries()).append(now, g["utilization_gpu"])
+            if g["utilization_gpu"] is not None:
+                _gpu_series.setdefault(g["index"], TieredSeries()).append(now, g["utilization_gpu"])
             for proc in g.get("processes", []):
                 key = proc.get("service_key")
                 used = proc.get("used_memory_mb")

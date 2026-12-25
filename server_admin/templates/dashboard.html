@@ -56,15 +56,16 @@
 
     <!-- GPU Utilization -->
     <div class="card kpi-card kpi-card--lg">
-      {%- set gpu_status = 'danger' if kpis.gpu.utilization >= 90 else ('warn' if kpis.gpu.utilization >= 70 else 'ok') -%}
+      {%- set gpu_util = kpis.gpu.utilization or 0 -%}
+      {%- set gpu_status = 'danger' if gpu_util >= 90 else ('warn' if gpu_util >= 70 else 'ok') -%}
       <div class="kpi-header">
         <div class="kpi-label">GPU Utilization</div>
         <div class="kpi-badge kpi-badge-{{ gpu_status }}">
-          {%- if kpis.gpu.utilization >= 90 -%}Critical{%- elif kpis.gpu.utilization >= 70 -%}High{%- else -%}Normal{%- endif -%}
+          {%- if kpis.gpu.utilization is none -%}N/A{%- elif gpu_util >= 90 -%}Critical{%- elif gpu_util >= 70 -%}High{%- else -%}Normal{%- endif -%}
         </div>
       </div>
       <div class="kpi-content">
-        <div class="kpi-value">{{ "%.0f"|format(kpis.gpu.utilization) }}%</div>
+        <div class="kpi-value">{% if kpis.gpu.utilization is none %}N/A{% else %}{{ "%.0f"|format(kpis.gpu.utilization) }}%{% endif %}</div>
         <div class="kpi-detail">
           {%- if kpis.gpu.available -%}
             {{ "%.1f"|format(kpis.gpu.vram_used_gb) }} / {{ "%.1f"|format(kpis.gpu.vram_total_gb) }} GB VRAM
@@ -80,15 +81,16 @@
 
     <!-- Capacity Headroom -->
     <div class="card kpi-card kpi-card--lg">
-      {%- set cap_status = 'danger' if kpis.capacity.headroom_pct < 10 else ('warn' if kpis.capacity.headroom_pct < 25 else 'ok') -%}
+      {%- set headroom = 100 if kpis.capacity.headroom_pct is none else kpis.capacity.headroom_pct -%}
+      {%- set cap_status = 'danger' if headroom < 10 else ('warn' if headroom < 25 else 'ok') -%}
       <div class="kpi-header">
         <div class="kpi-label">Capacity</div>
         <div class="kpi-badge kpi-badge-{{ cap_status }}">
-          {%- if kpis.capacity.headroom_pct < 10 -%}Critical{%- elif kpis.capacity.headroom_pct < 25 -%}Low{%- else -%}Adequate{%- endif -%}
+          {%- if kpis.capacity.headroom_pct is none -%}N/A{%- elif headroom < 10 -%}Critical{%- elif headroom < 25 -%}Low{%- else -%}Adequate{%- endif -%}
         </div>
       </div>
       <div class="kpi-content">
-        <div class="kpi-value">{{ "%.1f"|format(kpis.capacity.headroom_pct) }} GB</div>
+        <div class="kpi-value">{% if kpis.capacity.headroom_pct is none %}N/A{% else %}{{ "%.1f"|format(kpis.capacity.headroom_pct) }} GB{% endif %}</div>
         <div class="kpi-detail">GPU Headroom
           {%- if kpis.capacity.time_to_limit_hours is not none and kpis.capacity.time_to_limit_hours > 0 -%}
             · ~{{ "%.1f"|format(kpis.capacity.time_to_limit_hours) }}h remaining

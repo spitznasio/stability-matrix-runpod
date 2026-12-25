@@ -155,9 +155,10 @@ def _compute_kpis(system, gpu, network, statuses):
         if recent_utils:
             gpu_trend = (recent_utils[-1] - recent_utils[0]) / max(len(recent_utils), 1)
 
-    capacity_headroom_pct = 90 - gpu_util
+    # None when the driver doesn't report utilization (MIG slices).
+    capacity_headroom_pct = None if gpu_util is None else max(0, 90 - gpu_util)
     time_to_limit_hours = None
-    if gpu_trend > 0.1:
+    if gpu_trend > 0.1 and capacity_headroom_pct is not None:
         time_to_limit_hours = capacity_headroom_pct / (gpu_trend * 60)
 
     # System status classification
@@ -183,7 +184,7 @@ def _compute_kpis(system, gpu, network, statuses):
             "available": gpu_available,
         },
         "capacity": {
-            "headroom_pct": max(0, capacity_headroom_pct),
+            "headroom_pct": capacity_headroom_pct,
             "time_to_limit_hours": time_to_limit_hours,
         },
         "system": {

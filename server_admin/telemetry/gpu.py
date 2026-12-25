@@ -66,8 +66,15 @@ def get_gpu_telemetry(pid_to_service: dict[int, str] | None = None) -> dict:
 def _read_gpu(index: int, pid_to_service: dict[int, str]) -> dict:
     handle = pynvml.nvmlDeviceGetHandleByIndex(index)
     name = pynvml.nvmlDeviceGetName(handle)
-    util = pynvml.nvmlDeviceGetUtilizationRates(handle)
     mem = pynvml.nvmlDeviceGetMemoryInfo(handle)
+
+    # Not reported for MIG slices, such as the partitioned RTX PRO 6000 cards
+    # RunPod rents. Only that error is tolerated: any other one may mean the
+    # driver restarted, which get_gpu_telemetry() handles.
+    try:
+        util = pynvml.nvmlDeviceGetUtilizationRates(handle)
+    except pynvml.NVMLError_NotSupported:
+        util = None
 
     try:
         temperature_c = float(pynvml.nvmlDeviceGetTemperature(handle, pynvml.NVML_TEMPERATURE_GPU))
@@ -82,8 +89,8 @@ def _read_gpu(index: int, pid_to_service: dict[int, str]) -> dict:
     return {
         "index": index,
         "name": name,
-        "utilization_gpu": float(util.gpu),
-        "utilization_mem": float(util.memory),
+        "utilization_gpu": float(util.gpu) if util else None,
+        "utilization_mem": float(util.memory) if util else None,
         "memory_used_mb": mem.used / (1024 * 1024),
         "memory_total_mb": mem.total / (1024 * 1024),
         "temperature_c": temperature_c,

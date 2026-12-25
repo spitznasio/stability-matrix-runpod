@@ -8,11 +8,15 @@
   {% for g in gpu.gpus %}
   <div class="card metric-card">
     <div class="metric-card__label">GPU {{ g.index }} — {{ g.name }}</div>
+    {% if g.utilization_gpu is none %}
+    <div class="metric-card__reading" title="This GPU does not report utilization">N/A</div>
+    {% else %}
     <div class="metric-card__reading">{{ "%.0f"|format(g.utilization_gpu) }}%</div>
     <div class="meter">
       <div class="meter__fill {{ severity(g.utilization_gpu) }}" style="width: {{ g.utilization_gpu }}%"></div>
       <div class="meter__ticks"><span></span><span></span><span></span><span></span></div>
     </div>
+    {% endif %}
     <div class="metric-card__sub">
       VRAM {{ "%.0f"|format(g.memory_used_mb) }} / {{ "%.0f"|format(g.memory_total_mb) }} MB
       {% if g.temperature_c is not none %} · {{ "%.0f"|format(g.temperature_c) }}&deg;C{% endif %}

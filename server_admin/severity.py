@@ -14,7 +14,8 @@ def compute_health(system: dict, gpu: dict) -> str:
     ]
     if gpu["available"]:
         for g in gpu["gpus"]:
-            severities.append(percent_severity(g["utilization_gpu"]))
+            if g["utilization_gpu"] is not None:
+                severities.append(percent_severity(g["utilization_gpu"]))
             if g["temperature_c"] is not None:
                 severities.append(percent_severity(g["temperature_c"]))
     if "danger" in severities:
