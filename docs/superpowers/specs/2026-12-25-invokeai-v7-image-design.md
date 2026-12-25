@@ -3,7 +3,7 @@
 **Status:** approved in conversation 2026-12-25
 
 ## Intent
-A fresh-install InvokeAI v7 image, tuned for RunPod Pods, published beside the v6 images. One image serves RTX 4090 and RTX 5090.
+A fresh-install InvokeAI v7 image, tuned for RunPod Pods, published beside the v6 images. One image serves every NVIDIA GPU from Turing onward.
 
 **Non-goals:** upgrading v6 data; changing `:main` or `:main-4090`; Serverless.
 
@@ -26,6 +26,11 @@ A fresh-install InvokeAI v7 image, tuned for RunPod Pods, published beside the v
 - **Other sign-ins:** code-server, Server Admin and CivitAI Manager always require a login in this image. OneDrive already does, and starts only when `ONEDRIVE_CLIENT_ID` is set.
 - **Tuning:** no v6 allocator overrides; `INVOKEAI_HTTP_COMPRESSION_LEVEL=1`.
 - **RunPod template:** CUDA floor 13.0, secrets for passwords and tokens, exact image tag.
+
+## GPU support
+- **Supported by the CUDA 13.0 build:** Turing, Ampere (A40, A100), Ada (4090, L4, L40S, RTX 6000 Ada), Hopper (H100, H200), Blackwell (5090, RTX PRO 4000 to 6000, B200, B300). Multi-GPU pods use every GPU.
+- **Not supported:** V100 (too old for this build) and AMD MI300X/MI350X (need Invoke's separate ROCm image).
+- **Host requirement:** R580 or newer driver, enforced by the CUDA 13.0 floor.
 
 ## Calls made by the builder
 - CivitAI Manager holds the token in memory only.

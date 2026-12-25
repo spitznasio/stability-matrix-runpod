@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Publish a fresh-install InvokeAI 7.0.1 image for RunPod Pods on RTX 4090 and 5090, with a login on every public port.
+**Goal:** Publish a fresh-install InvokeAI 7.0.1 image for RunPod Pods on any NVIDIA GPU from Turing onward, with a login on every public port.
 
 **Architecture:** Extend Invoke's official CUDA image. Our apps run from their own virtualenv under the existing supervisor. A new entrypoint resolves credentials, creates the InvokeAI administrator privately, then starts the public services.
 
@@ -16,6 +16,7 @@
 - `Dockerfile`, `Dockerfile.4090`, `start.sh` and `build.yml` do not change. With the new variables unset, shared Python code behaves exactly as on v6.
 - `INVOKEAI_ROOT=/workspace/invokeai7`. Nothing reads or writes `/workspace/invokeai`.
 - Apps live in `/opt/apps`, never `/opt`: `PYTHONPATH=/opt` would make `/opt/invokeai` shadow the `invokeai` package.
+- No GPU model names or VRAM sizes in code: Invoke detects the card and sizes its own caches.
 - Never install into or upgrade `/opt/venv`.
 - Passwords never appear in logs, image layers or process arguments.
 - Tests: `source .venv/bin/activate && python -m pytest -q`
@@ -94,6 +95,26 @@
 - [ ] **Step 4: Run** the full suite. Expected: pass.
 - [ ] **Step 5: Commit** `feat: require a login on every app with one pod password`
 
+### Task 3b: GPU telemetry on partitioned cards
+
+RunPod rents RTX PRO 6000 MIG slices. NVML may refuse utilization there, and today that one error hides the whole GPU.
+
+**Files:**
+- Modify: `server_admin/telemetry/gpu.py`, `server_admin/telemetry/history.py`, `server_admin/severity.py`, `server_admin/main.py` (`_compute_kpis`), `server_admin/templates/_dashboard_gpu.html`, and any dashboard template or script that formats `utilization_gpu`
+- Test: `server_admin/tests/test_gpu.py`
+
+**Interfaces:**
+- Changes: `utilization_gpu` and `utilization_mem` become `float | None`; `None` means the driver does not report it.
+
+- [ ] **Step 1: Write failing tests** with `pynvml` functions monkeypatched:
+  - `test_unsupported_utilization_keeps_gpu_visible`: `nvmlDeviceGetUtilizationRates` raises `NVMLError_NotSupported`; the result is `available: True`, memory is present and `utilization_gpu is None`.
+  - `test_history_skips_missing_utilization`, `test_health_ignores_missing_utilization`.
+  - `test_dashboard_renders_without_utilization`: `/dashboard` and `/dashboard/gpu` return 200 and show `N/A`.
+  - `test_multiple_gpus_all_reported`: two devices give two entries.
+- [ ] **Step 2: Run.** Expected: the first test reports the GPU as unavailable.
+- [ ] **Step 3: Implement**, then run the full suite. Expected: pass.
+- [ ] **Step 4: Commit** `fix: keep GPU telemetry when utilization is unsupported`
+
 ### Task 4: Image and startup
 
 **Files:**
@@ -105,7 +126,7 @@
 
 - [ ] **Step 1: Write failing tests** for `ensure_admin`: creates when required; does not post when an administrator exists; retries connection errors; raises `TimeoutError`; a 400 raises without the password in the message.
 - [ ] **Step 2: Implement** and run the suite. Expected: pass.
-- [ ] **Step 3: Write `Dockerfile.v7`.** Layers, least-changing first: apt (`openssh-server tini aria2 curl unzip`, remove SSH host keys); code-server 4.151.0 `.deb`; AWS CLI v2; `/opt/apps-venv` from `requirements-apps.txt` with exact pins, built with `uv`; the S3 and CivitAI helper scripts in `/opt/apps/tools`; app code in `/opt/apps`; `start-v7.sh`. Environment: `APPS_DIR=/opt/apps`, `PYTHONPATH=/opt/apps`, `INVOKEAI_EXECUTABLE=/opt/venv/bin/invokeai-web`, `INVOKEAI_ROOT=/workspace/invokeai7`, `INVOKEAI_HTTP_COMPRESSION_LEVEL=1`, `MALLOC_MMAP_THRESHOLD_=1048576`, `HF_HOME=/workspace/.cache/huggingface`, and `/opt/apps-venv/bin` first on `PATH`. `ENTRYPOINT ["/usr/bin/tini", "--", "/start-v7.sh"]`, `CMD []`.
+- [ ] **Step 3: Write `Dockerfile.v7`.** Layers, least-changing first: apt (`openssh-server tini aria2 curl unzip`, remove SSH host keys); code-server 4.151.0 `.deb`; AWS CLI v2; `/opt/apps-venv` from `requirements-apps.txt` with exact pins, built with `uv`; the S3 and CivitAI helper scripts in `/opt/apps/tools`; app code in `/opt/apps`; `start-v7.sh`. Environment: `APPS_DIR=/opt/apps`, `PYTHONPATH=/opt/apps`, `INVOKEAI_EXECUTABLE=/opt/venv/bin/invokeai-web`, `INVOKEAI_ROOT=/workspace/invokeai7`, `INVOKEAI_HTTP_COMPRESSION_LEVEL=1`, `MALLOC_MMAP_THRESHOLD_=1048576`, `HF_HOME=/workspace/.cache/huggingface`, `NVIDIA_DRIVER_CAPABILITIES=all` (as RunPod's own base sets), and `/opt/apps-venv/bin` first on `PATH`. `ENTRYPOINT ["/usr/bin/tini", "--", "/start-v7.sh"]`, `CMD []`.
 - [ ] **Step 4: Write `start-v7.sh`** in this order:
   1. Source `env-overrides.env`; evaluate the credentials, exiting on failure.
   2. SSH: add missing `$PUBLIC_KEY` lines without duplicates, `ssh-keygen -A`, start sshd.
@@ -118,6 +139,7 @@
   - `/opt/venv/bin/python -c "import invokeai, torch; print(torch.__version__)"` prints `2.13.0+cu130`.
   - InvokeAI: `/api/v1/auth/status` reports `setup_required: false`; `/api/v2/models/` is 401 without a token.
   - code-server, Server Admin and CivitAI Manager redirect to login; a CivitAI Manager login then loads `/installed` with no upstream error.
+  - `torch._C._cuda_getArchFlags()` includes `sm_80`, `sm_86`, `sm_89`, `sm_90`, `sm_100` and `sm_120`.
   - `docker logs` does not contain the password.
   - `docker stop -t 90` exits cleanly; a restart on the same volume skips setup and the login still works.
 - [ ] **Step 6: Run** `bash -n start-v7.sh scripts/smoke-v7.sh` and `docker build --check -f Dockerfile.v7 .`. Expected: no errors. The full build and smoke test run in Task 5.
@@ -137,7 +159,7 @@
 **Files:**
 - Modify: `README.md`, `README-RUNPOD.md`, `CLAUDE.md`, `AGENTS.md`
 
-- [ ] **Step 1: Document** the `:v7` tag, the login variables, where a generated password is stored, `/workspace/invokeai7`, the CUDA 13.0 floor, the network-volume caveat for SQLite, and the `/opt/apps` rule.
+- [ ] **Step 1: Document** the `:v7` tag, the login variables, where a generated password is stored, `/workspace/invokeai7`, the CUDA 13.0 floor, the supported and unsupported GPUs, the network-volume caveat for SQLite, and the `/opt/apps` rule.
 - [ ] **Step 2: Commit** `docs: document the InvokeAI v7 image`
 
 ### Task 7: RunPod acceptance
@@ -145,4 +167,5 @@
 - [ ] **Step 1:** Quote the live GPU and storage price. Get the user's go for the template and pod.
 - [ ] **Step 2:** Create the template: exact `:v7-<sha>` tag, HTTP ports 8000, 8001, 8002, 8080, 9090, TCP 22, volume at `/workspace`, CUDA 13.0 or later, secrets for passwords and tokens.
 - [ ] **Step 3:** Record the time from create to InvokeAI answering. Check sign-in on each port, one CivitAI install including trigger words, one generated image, and stop/start with data intact.
-- [ ] **Step 4:** Report results, then stop or delete the pod as the user prefers.
+- [ ] **Step 4:** Repeat the generation check on an RTX PRO 6000 (separate price and go). Report untested GPU families as untested.
+- [ ] **Step 5:** Report results, then stop or delete the pod as the user prefers.
