@@ -15,7 +15,9 @@
 - Base: `ghcr.io/invoke-ai/invokeai:v7.0.1-cuda@sha256:ac03022a5e72a8d0d8ac642d3bde7b59dd2829305c29f6fa42456c91e71baef4`
 - `Dockerfile`, `Dockerfile.4090`, `start.sh` and `build.yml` do not change. With the new variables unset, shared Python code behaves exactly as on v6.
 - `INVOKEAI_ROOT=/workspace/invokeai7`. Nothing reads or writes `/workspace/invokeai`.
-- Apps live in `/opt/apps`, never `/opt`: `PYTHONPATH=/opt` would make `/opt/invokeai` shadow the `invokeai` package.
+- Never pull, build or run InvokeAI on the developer's machine. Image checks run in GitHub Actions; GPU checks run on RunPod.
+- Two Python environments, never mixed: `/opt/venv` (Invoke) and `/opt/apps-venv` (ours). No system Python is used, and scripts call interpreters by absolute path.
+- Do not set `PYTHONPATH` in the image. `/opt/apps` reaches our apps through a `.pth` file in `/opt/apps-venv`, so Invoke's process never sees it. `PYTHONPATH=/opt` (the v6 setting) could make `/opt/invokeai` shadow the `invokeai` package.
 - No GPU model names or VRAM sizes in code: Invoke detects the card and sizes its own caches.
 - Never install into or upgrade `/opt/venv`.
 - Passwords never appear in logs, image layers or process arguments.
@@ -61,7 +63,7 @@
 
 **Interfaces:**
 - Produces: `build_services(env: Mapping[str, str]) -> dict[str, ServiceSpec]`; `SERVICES = build_services(os.environ)`.
-- Reads `APPS_DIR` (default `/opt`), `INVOKEAI_EXECUTABLE` (default `/usr/local/bin/invokeai-web`), `CODE_SERVER_PASSWORD`.
+- Reads `APPS_DIR` (default `/opt`), `UVICORN_EXECUTABLE` (default `uvicorn`; `/opt/apps-venv/bin/uvicorn` on v7), `INVOKEAI_EXECUTABLE` (default `/usr/local/bin/invokeai-web`), `CODE_SERVER_PASSWORD`.
 
 - [ ] **Step 1: Write failing tests**
   - `test_defaults_match_v6`: `build_services({})` gives `invokeai` `["/usr/local/bin/invokeai-web"]`, code-server `--auth none`, `--app-dir /opt`.
@@ -126,23 +128,29 @@ RunPod rents RTX PRO 6000 MIG slices. NVML may refuse utilization there, and tod
 
 - [ ] **Step 1: Write failing tests** for `ensure_admin`: creates when required; does not post when an administrator exists; retries connection errors; raises `TimeoutError`; a 400 raises without the password in the message.
 - [ ] **Step 2: Implement** and run the suite. Expected: pass.
-- [ ] **Step 3: Write `Dockerfile.v7`.** Layers, least-changing first: apt (`openssh-server tini aria2 curl unzip`, remove SSH host keys); code-server 4.151.0 `.deb`; AWS CLI v2; `/opt/apps-venv` from `requirements-apps.txt` with exact pins, built with `uv`; the S3 and CivitAI helper scripts in `/opt/apps/tools`; app code in `/opt/apps`; `start-v7.sh`. Environment: `APPS_DIR=/opt/apps`, `PYTHONPATH=/opt/apps`, `INVOKEAI_EXECUTABLE=/opt/venv/bin/invokeai-web`, `INVOKEAI_ROOT=/workspace/invokeai7`, `INVOKEAI_HTTP_COMPRESSION_LEVEL=1`, `MALLOC_MMAP_THRESHOLD_=1048576`, `HF_HOME=/workspace/.cache/huggingface`, `NVIDIA_DRIVER_CAPABILITIES=all` (as RunPod's own base sets), and `/opt/apps-venv/bin` first on `PATH`. `ENTRYPOINT ["/usr/bin/tini", "--", "/start-v7.sh"]`, `CMD []`.
+- [ ] **Step 3: Write `Dockerfile.v7`.** Layers, least-changing first: apt (`openssh-server tini aria2 curl unzip`, remove SSH host keys); code-server 4.151.0 `.deb`; AWS CLI v2; `/opt/apps-venv` from `requirements-apps.txt` with exact pins, built with `uv`; the S3 and CivitAI helper scripts in `/opt/apps/tools`; app code in `/opt/apps`; `start-v7.sh`. Also write `/opt/invoke-constraints.txt` from `uv pip freeze --python /opt/venv/bin/python --exclude-editable`, so custom nodes cannot replace Invoke's torch or other pinned packages. Environment: `APPS_DIR=/opt/apps`, `INVOKEAI_EXECUTABLE=/opt/venv/bin/invokeai-web`, `INVOKEAI_ROOT=/workspace/invokeai7`, `INVOKEAI_HTTP_COMPRESSION_LEVEL=1`, `MALLOC_MMAP_THRESHOLD_=1048576`, `HF_HOME=/workspace/.cache/huggingface`, `NVIDIA_DRIVER_CAPABILITIES=all` (as RunPod's own base sets), with `/opt/venv/bin` left first on `PATH` so terminals default to Invoke's environment. `ENTRYPOINT ["/usr/bin/tini", "--", "/start-v7.sh"]`, `CMD []`.
 - [ ] **Step 4: Write `start-v7.sh`** in this order:
   1. Source `env-overrides.env`; evaluate the credentials, exiting on failure.
   2. SSH: add missing `$PUBLIC_KEY` lines without duplicates, `ssh-keygen -A`, start sshd.
-  3. Export `ARIA2_RPC_SECRET`; merge the CivitAI and Hugging Face tokens into `$INVOKEAI_ROOT/invokeai.yaml`, preserving other settings (including user-added token entries) and using schema `4.0.3` for a new file.
-  4. Start Server Admin, code-server and aria2.
-  5. If no `$INVOKEAI_ROOT/.admin-ready`: start InvokeAI with `INVOKEAI_HOST=127.0.0.1`, run `invoke_setup`, stop it, create the marker. On failure, leave it stopped and log why.
-  6. Start InvokeAI on `0.0.0.0`, then CivitAI Manager, then OneDrive if `ONEDRIVE_CLIENT_ID` is set.
-  7. `trap` TERM and INT to stop all services in parallel through the supervisor, InvokeAI with SIGINT, then exit. Wait in the foreground.
+  3. Write the environment that login shells need to `/etc/rp_environment`, mode 0600, shell-quoted, excluding `PUBLIC_KEY`, passwords, tokens and secrets; source it once from `~/.bashrc` and `/etc/profile.d`. SSH sessions do not inherit Docker `ENV`.
+  4. If `/workspace/invokeai7/custom-node-requirements.txt` exists, run `uv pip install --python /opt/venv/bin/python --constraint /opt/invoke-constraints.txt -r` on it. A failure is logged and boot continues.
+  5. Export `ARIA2_RPC_SECRET`; merge the CivitAI and Hugging Face tokens into `$INVOKEAI_ROOT/invokeai.yaml`, preserving other settings (including user-added token entries) and using schema `4.0.3` for a new file.
+  6. Start Server Admin, code-server and aria2.
+  7. If no `$INVOKEAI_ROOT/.admin-ready`: start InvokeAI with `INVOKEAI_HOST=127.0.0.1`, run `invoke_setup`, stop it, create the marker. On failure, leave it stopped and log why.
+  8. Start InvokeAI on `0.0.0.0`, then CivitAI Manager, then OneDrive if `ONEDRIVE_CLIENT_ID` is set.
+  9. `trap` TERM and INT to stop all services in parallel through the supervisor, InvokeAI with SIGINT, then exit. Wait in the foreground.
 - [ ] **Step 5: Write `scripts/smoke-v7.sh <image>`**, CPU only. It asserts:
   - `/opt/venv/bin/python -c "import invokeai, torch; print(torch.__version__)"` prints `2.13.0+cu130`.
   - InvokeAI: `/api/v1/auth/status` reports `setup_required: false`; `/api/v2/models/` is 401 without a token.
   - code-server, Server Admin and CivitAI Manager redirect to login; a CivitAI Manager login then loads `/installed` with no upstream error.
+  - `import invokeai` resolves to `/opt/invokeai/invokeai/`, and `server_admin` is not importable from `/opt/venv`.
+  - `uv pip freeze` of `/opt/venv` is identical to the base image's.
+  - A clean SSH login finds `/opt/venv/bin/python` and `invokeai-web`, and its environment contains no password.
+  - A custom-node requirement installs into `/opt/venv` and is present after the container is recreated; one asking for a different torch is refused and InvokeAI still starts.
   - `torch._C._cuda_getArchFlags()` includes `sm_80`, `sm_86`, `sm_89`, `sm_90`, `sm_100` and `sm_120`.
   - `docker logs` does not contain the password.
   - `docker stop -t 90` exits cleanly; a restart on the same volume skips setup and the login still works.
-- [ ] **Step 6: Run** `bash -n start-v7.sh scripts/smoke-v7.sh` and `docker build --check -f Dockerfile.v7 .`. Expected: no errors. The full build and smoke test run in Task 5.
+- [ ] **Step 6: Run** `bash -n start-v7.sh scripts/smoke-v7.sh` locally. Expected: no errors. The full build and smoke test run in Task 5.
 - [ ] **Step 7: Commit** `feat: add InvokeAI v7 RunPod image`
 
 ### Task 5: Build, test and publish
@@ -159,7 +167,7 @@ RunPod rents RTX PRO 6000 MIG slices. NVML may refuse utilization there, and tod
 **Files:**
 - Modify: `README.md`, `README-RUNPOD.md`, `CLAUDE.md`, `AGENTS.md`
 
-- [ ] **Step 1: Document** the `:v7` tag, the login variables, where a generated password is stored, `/workspace/invokeai7`, the CUDA 13.0 floor, the supported and unsupported GPUs, the network-volume caveat for SQLite, and the `/opt/apps` rule.
+- [ ] **Step 1: Document** the `:v7` tag, the login variables, where a generated password is stored, `/workspace/invokeai7`, how to add custom-node packages, the CUDA 13.0 floor, the supported and unsupported GPUs, the network-volume caveat for SQLite, and the `/opt/apps` rule.
 - [ ] **Step 2: Commit** `docs: document the InvokeAI v7 image`
 
 ### Task 7: RunPod acceptance
