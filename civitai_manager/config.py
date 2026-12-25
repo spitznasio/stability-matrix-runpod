@@ -4,6 +4,9 @@ import secrets
 CIVITAI_API_TOKEN = os.environ.get("CIVITAI_API_TOKEN")
 CIVITAI_BASE_URL = os.environ.get("CIVITAI_BASE_URL", "https://civitai.com/api/v1")
 INVOKEAI_BASE_URL = os.environ.get("INVOKEAI_BASE_URL", "http://localhost:9090")
+# InvokeAI v7 requires a sign-in. Leave both unset for v6, which has none.
+INVOKEAI_USERNAME = os.environ.get("INVOKE_ADMIN_USERNAME")
+INVOKEAI_PASSWORD = os.environ.get("INVOKE_ADMIN_PASSWORD")
 
 # Controls verbosity of the app's own log messages (visible via Server Admin's
 # log viewer, service key "civitai-manager"). DEBUG adds per-request detail

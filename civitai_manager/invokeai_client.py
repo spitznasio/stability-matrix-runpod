@@ -3,13 +3,24 @@ import logging
 import httpx
 
 from . import config
+from .invokeai_auth import InvokeAIAuth
 
 logger = logging.getLogger(__name__)
 
 
 class InvokeAIClient:
-    def __init__(self, base_url: str = config.INVOKEAI_BASE_URL, timeout: float = 15.0):
-        self._client = httpx.AsyncClient(base_url=base_url, timeout=timeout)
+    def __init__(
+        self,
+        base_url: str = config.INVOKEAI_BASE_URL,
+        timeout: float = 15.0,
+        *,
+        auth: httpx.Auth | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ):
+        # InvokeAI v6 has no sign-in, so without credentials nothing is sent.
+        if auth is None and config.INVOKEAI_USERNAME and config.INVOKEAI_PASSWORD:
+            auth = InvokeAIAuth(base_url, config.INVOKEAI_USERNAME, config.INVOKEAI_PASSWORD)
+        self._client = httpx.AsyncClient(base_url=base_url, timeout=timeout, auth=auth, transport=transport)
 
     async def aclose(self) -> None:
         await self._client.aclose()
