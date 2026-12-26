@@ -82,7 +82,8 @@ def record(system: dict, network: dict, diskio: dict, gpu: dict) -> None:
     now = time.time()
     _series["cpu_percent"].append(now, system["cpu_percent"])
     _series["mem_percent"].append(now, system["mem_percent"])
-    _series["disk_percent"].append(now, system["disk_percent"])
+    if system["disk_percent"] is not None:
+        _series["disk_percent"].append(now, system["disk_percent"])
     _series["net_send_bps"].append(now, network["send_rate_bps"])
     _series["net_recv_bps"].append(now, network["recv_rate_bps"])
     _series["disk_read_bps"].append(now, diskio["read_rate_bps"])

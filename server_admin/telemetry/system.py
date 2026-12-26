@@ -1,13 +1,13 @@
 import os
+import subprocess
+import threading
 import time
 from pathlib import Path
 
 import psutil
 
 # Preferred over "/" so disk usage reflects the pod's volume-disk mount rather than
-# the container's root layer. Note this still reports the underlying block device's
-# total capacity, not a true per-pod storage quota -- there's no cgroup or RunPod API
-# for that, so this is a known limitation rather than something fixable here.
+# the container's root layer.
 DISK_PATH = "/workspace" if Path("/workspace").exists() else "/"
 
 CGROUP_V2_MEM_MAX = Path("/sys/fs/cgroup/memory.max")
@@ -148,8 +148,76 @@ def _read_cgroup_cpu() -> dict | None:
     return None
 
 
-def get_system_telemetry() -> dict:
+# RunPod often keeps a pod's volume on shared network storage. The filesystem then
+# reports the whole cluster's size (petabytes), and nothing in the pod says how big
+# the volume is, so only the space its own files take can be shown.
+SHARED_FILESYSTEMS = ("fuse", "nfs", "ceph", "lustre")
+FOLDER_SIZE_MAX_AGE_S = 60
+FOLDER_SIZE_TIMEOUT_S = 300
+
+
+def _measure(path: str) -> int | None:
+    try:
+        # du exits non-zero when a file disappears while it runs, but still prints the total.
+        output = subprocess.run(
+            ["du", "-sk", path], capture_output=True, text=True, timeout=FOLDER_SIZE_TIMEOUT_S
+        ).stdout
+        return int(output.split()[0]) * 1024
+    except (OSError, subprocess.TimeoutExpired, ValueError, IndexError):
+        return None
+
+
+class FolderSize:
+    """The size of a folder, measured in the background: walking a large volume can
+    take far longer than the 2-second telemetry tick. None until first measured."""
+
+    def __init__(self, path: str, max_age_s: float = FOLDER_SIZE_MAX_AGE_S):
+        self._path = path
+        self._max_age_s = max_age_s
+        self._size: int | None = None
+        self._measured_at: float | None = None
+        self._thread: threading.Thread | None = None
+        self._lock = threading.Lock()
+
+    def get(self) -> int | None:
+        with self._lock:
+            running = self._thread is not None and self._thread.is_alive()
+            stale = self._measured_at is None or time.monotonic() - self._measured_at >= self._max_age_s
+            if stale and not running:
+                self._thread = threading.Thread(target=self._refresh, daemon=True)
+                self._thread.start()
+            return self._size
+
+    def wait(self) -> None:
+        if self._thread is not None:
+            self._thread.join()
+
+    def _refresh(self) -> None:
+        size = _measure(self._path)
+        if size is not None:
+            self._size = size
+        self._measured_at = time.monotonic()
+
+
+_folder_size = FolderSize(DISK_PATH)
+
+
+def _on_shared_storage() -> bool:
+    return any(
+        part.mountpoint == DISK_PATH and part.fstype.startswith(SHARED_FILESYSTEMS)
+        for part in psutil.disk_partitions(all=True)
+    )
+
+
+def get_disk_usage() -> dict:
+    """disk_total and disk_percent are None when the volume's size can't be known."""
+    if _on_shared_storage():
+        return {"disk_total": None, "disk_used": _folder_size.get(), "disk_percent": None}
     disk = psutil.disk_usage(DISK_PATH)
+    return {"disk_total": disk.total, "disk_used": disk.used, "disk_percent": disk.percent}
+
+
+def get_system_telemetry() -> dict:
     try:
         # Load average has no meaningful cgroup-scoped equivalent (it's a
         # kernel-wide scheduler metric), so this intentionally stays host-wide.
@@ -185,7 +253,5 @@ def get_system_telemetry() -> dict:
         "mem_percent": mem["mem_percent"],
         "mem_source": mem["source"],
         "disk_path": DISK_PATH,
-        "disk_total": disk.total,
-        "disk_used": disk.used,
-        "disk_percent": disk.percent,
+        **get_disk_usage(),
     }

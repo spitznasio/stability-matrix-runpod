@@ -125,6 +125,10 @@ async def status_strip(request: Request):
     return templates.TemplateResponse(request, "_status_strip.html", {"health": health})
 
 
+def _to_gb(size: int | None) -> float | None:
+    return None if size is None else size / 1024**3
+
+
 def _compute_kpis(system, gpu, network, statuses):
     """Compute KPI data for dashboard."""
     # Services status
@@ -193,8 +197,8 @@ def _compute_kpis(system, gpu, network, statuses):
             "disk_percent": system.get("disk_percent", 0),
             "mem_used_mb": system.get("mem_used", 0) / (1024 * 1024),
             "mem_total_mb": system.get("mem_total", 0) / (1024 * 1024),
-            "disk_used_gb": system.get("disk_used", 0) / (1024 * 1024 * 1024),
-            "disk_total_gb": system.get("disk_total", 0) / (1024 * 1024 * 1024),
+            "disk_used_gb": _to_gb(system.get("disk_used", 0)),
+            "disk_total_gb": _to_gb(system.get("disk_total", 0)),
         },
         "network": {
             "download_mbps": network.get("recv_rate_bps", 0) / (1024 * 1024),

@@ -104,13 +104,19 @@
   <div class="kpi-row">
     <!-- Disk Usage -->
     <div class="card kpi-card">
-      {%- set disk_status = 'danger' if kpis.system.disk_percent >= 90 else ('warn' if kpis.system.disk_percent >= 75 else 'ok') -%}
+      {%- set disk = kpis.system -%}
+      {%- set disk_status = 'danger' if (disk.disk_percent or 0) >= 90 else ('warn' if (disk.disk_percent or 0) >= 75 else 'ok') -%}
       <div class="kpi-header">
         <div class="kpi-label">Disk</div>
-        <div class="kpi-badge kpi-badge-{{ disk_status }}">{{ "%.0f"|format(kpis.system.disk_percent) }}%</div>
+        {% if disk.disk_percent is not none %}<div class="kpi-badge kpi-badge-{{ disk_status }}">{{ "%.0f"|format(disk.disk_percent) }}%</div>{% endif %}
       </div>
-      <div class="kpi-value">{{ "%.0f"|format(kpis.system.disk_used_gb) }} GB</div>
-      <div class="kpi-detail">of {{ "%.0f"|format(kpis.system.disk_total_gb) }} GB total</div>
+      {% if disk.disk_total_gb is not none %}
+      <div class="kpi-value">{{ "%.0f"|format(disk.disk_used_gb) }} GB</div>
+      <div class="kpi-detail">of {{ "%.0f"|format(disk.disk_total_gb) }} GB total</div>
+      {% else %}
+      <div class="kpi-value">{% if disk.disk_used_gb is none %}Measuring{% else %}{{ "%.1f"|format(disk.disk_used_gb) }} GB{% endif %}</div>
+      <div class="kpi-detail">used in /workspace. See RunPod for the volume's size.</div>
+      {% endif %}
     </div>
 
     <!-- Memory Usage -->
@@ -173,7 +179,9 @@
   <div class="metric-grid metric-grid--charts">
     <div class="chart-card"><h3>CPU %</h3><div id="chart-cpu" class="chart"></div></div>
     <div class="chart-card"><h3>Memory %</h3><div id="chart-mem" class="chart"></div></div>
+    {% if kpis.system.disk_percent is not none %}
     <div class="chart-card"><h3>Disk %</h3><div id="chart-disk" class="chart"></div></div>
+    {% endif %}
     <div class="chart-card"><h3>Network Sent</h3><div id="chart-net-send" class="chart"></div></div>
     <div class="chart-card"><h3>Network Received</h3><div id="chart-net-recv" class="chart"></div></div>
     <div class="chart-card"><h3>Disk Read</h3><div id="chart-disk-read" class="chart"></div></div>

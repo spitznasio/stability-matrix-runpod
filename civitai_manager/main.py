@@ -146,6 +146,30 @@ async def _wait_for_completed_job(invokeai: "InvokeAIClient", job_id: str) -> di
     return None
 
 
+async def _apply_civitai_fields(
+    invokeai: "InvokeAIClient", job: dict, trigger_words: list[str] | None, civitai_url: str | None
+) -> None:
+    # InvokeAI doesn't keep trigger_phrases/source_url sent with an install
+    # (see InvokeAIClient.update_model_config), so both install paths set them
+    # on the finished model record. Harmless on model types without trigger
+    # phrases (e.g. TextualInversion): InvokeAI just doesn't add the key.
+    config_out = job.get("config_out") if isinstance(job.get("config_out"), dict) else {}
+    model_key = config_out.get("key")
+    changes = {k: v for k, v in {"trigger_phrases": trigger_words, "source_url": civitai_url}.items() if v}
+    if not (model_key and changes):
+        return
+    try:
+        await invokeai.update_model_config(model_key, changes)
+        logger.info("Applied %s to model %s after install", list(changes), model_key)
+    except httpx.HTTPError:
+        logger.warning("Failed to apply %s to model %s after install", list(changes), model_key, exc_info=True)
+        installed_path = _extract_installed_path(job)
+        if installed_path:
+            metadata_store.write_background_error(
+                installed_path, "Trigger words/source link may not have saved to InvokeAI."
+            )
+
+
 async def _track_install_metadata(app: FastAPI, job_id: str, model_id: int, version_id: int) -> None:
     invokeai: InvokeAIClient = app.state.invokeai
     civitai: CivitAIClient = app.state.civitai
@@ -170,7 +194,9 @@ async def _track_install_metadata(app: FastAPI, job_id: str, model_id: int, vers
             installed_path, "Couldn't fetch CivitAI details after install — metadata is missing on this model's page."
         )
         return
-    metadata_store.write_sidecar(installed_path, _build_sidecar_metadata(model, version_id))
+    metadata = _build_sidecar_metadata(model, version_id)
+    metadata_store.write_sidecar(installed_path, metadata)
+    await _apply_civitai_fields(invokeai, job, metadata["trigger_words"], metadata["civitai_url"])
     logger.info(
         "Captured install metadata for model_id=%s version_id=%s at %s",
         model_id, version_id, installed_path,
@@ -190,14 +216,8 @@ async def _track_download_install(
     # button, that flow already has CivitAI metadata captured at download
     # time and passes it as install-time config overrides:
     #
-    #   1. InvokeAI 6.13.6 silently drops trigger_phrases/source_url from
-    #      that install-time config (confirmed empirically: a completed
-    #      job's config_in carries the values we sent, config_out doesn't —
-    #      name/description apply fine, only these two don't stick). Re-apply
-    #      them via PATCH /models/i/{key} once the model record exists,
-    #      which was confirmed to actually work. Harmless no-op for
-    #      trigger_phrases on model types that don't support it (e.g.
-    #      TextualInversion/embedding — InvokeAI just doesn't add the key).
+    #   1. InvokeAI drops trigger_phrases/source_url from that install-time
+    #      config, so apply them afterwards (_apply_civitai_fields).
     #   2. This install path was never wired into the Installed-page
     #      metadata sidecar capture that POST /install already gets via
     #      _track_install_metadata — do the same capture here.
@@ -212,22 +232,7 @@ async def _track_download_install(
     # follow-up never runs (e.g. no civitai_model_id was passed).
     installed_path = _extract_installed_path(job)
 
-    config_out = job.get("config_out") if isinstance(job.get("config_out"), dict) else None
-    model_key = config_out.get("key") if config_out else None
-    reapply = {k: v for k, v in {"trigger_phrases": trigger_words, "source_url": civitai_url}.items() if v}
-    if model_key and reapply:
-        try:
-            await invokeai.update_model_config(model_key, reapply)
-            logger.info("Re-applied %s on model %s after download-install", list(reapply), model_key)
-        except httpx.HTTPError:
-            logger.warning(
-                "Failed to re-apply %s on model %s after download-install",
-                list(reapply), model_key, exc_info=True,
-            )
-            if installed_path:
-                metadata_store.write_background_error(
-                    installed_path, "Trigger words/source link may not have saved to InvokeAI."
-                )
+    await _apply_civitai_fields(invokeai, job, trigger_words, civitai_url)
 
     if not (civitai_model_id and civitai_version_id):
         return
@@ -582,7 +587,8 @@ async def install(
         logger.warning("Install request rejected by InvokeAI for %s", download_url, exc_info=True)
         return render_error(request, summarize_upstream_error(exc, "InvokeAI"))
     logger.info("Install job %s started for %s (status=%s)", job.get("id"), download_url, job.get("status"))
-    if job.get("id") and model_id and version_id:
+    # InvokeAI numbers its jobs from 0, so test for None.
+    if job.get("id") is not None and model_id and version_id:
         task = asyncio.create_task(
             _track_install_metadata(request.app, job["id"], int(model_id), int(version_id))
         )
@@ -854,7 +860,7 @@ async def downloads_install(request: Request, filename: str):
         logger.warning("Install request rejected by InvokeAI for %s", target, exc_info=True)
         return render_error(request, summarize_upstream_error(exc, "InvokeAI"))
     logger.info("Install job %s started for %s (status=%s)", job.get("id"), target, job.get("status"))
-    if job.get("id"):
+    if job.get("id") is not None:
         raw_model_id = metadata.get("model_id")
         raw_version_id = metadata.get("version_id")
         task = asyncio.create_task(
