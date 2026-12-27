@@ -14,6 +14,10 @@ SECRET_FILES = [
     "invokeai/databases/invokeai.db",
     "invokeai7/invokeai.yaml",
     "invokeai7/databases/invokeai.db",
+    "invokeai/api_keys.yaml",
+    "invokeai7/api_keys.yaml",
+    "invokeai7/models/tmpinstall_ab/.invokeai_install.json",
+    "invokeai7/models/tmpinstall_ab/.invokeai_install.json.x1.tmp",
     "custom-root/invokeai.yaml",
     ".cache/huggingface/token",
 ]

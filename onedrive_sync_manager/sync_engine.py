@@ -24,6 +24,9 @@ def _is_protected(path: Path) -> bool:
     """Whether this is one of the pod's own files that hold passwords, tokens or
     accounts. Those are never uploaded, whatever folder or pattern was chosen."""
     path = path.resolve()
+    # InvokeAI v7 keeps the download token here while a model is installing.
+    if path.name.startswith(".invokeai_install.json"):
+        return True
     folders = [Path(name) for name in _SYSTEM_DIRS]
     folders += [
         WORKSPACE / "server-admin",
@@ -33,8 +36,8 @@ def _is_protected(path: Path) -> bool:
     ]
     for root in {WORKSPACE / "invokeai", WORKSPACE / "invokeai7", Path(os.environ.get("INVOKEAI_ROOT") or WORKSPACE / "invokeai")}:
         folders.append(root / "databases")
-        # Includes the copies InvokeAI makes when it upgrades the file.
-        if path.parent == root.resolve() and path.name.startswith("invokeai.yaml"):
+        # Prefixes, to include the copies InvokeAI makes when it upgrades a file.
+        if path.parent == root.resolve() and path.name.startswith(("invokeai.yaml", "api_keys.yaml")):
             return True
     return any(path.is_relative_to(folder.resolve()) for folder in folders)
 
