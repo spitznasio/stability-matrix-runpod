@@ -6,6 +6,8 @@ For any `runpodctl` usage (templates, pods, endpoints, network volumes), invoke 
 
 ## Project Overview
 
+**The v6 images (`Dockerfile`, `Dockerfile.4090`, `start.sh`) are deprecated.** Work on v7 only (see "InvokeAI v7 image"). The v6 files stay for reference; their images are built only by hand and their published versions lack the security fixes.
+
 This repo produces Docker images for running **InvokeAI** + **code-server** + a **CivitAI Manager** web app + a **Server Admin** dashboard on a RunPod GPU pod (RTX 5090 Blackwell or RTX 4090 Ada — two image variants, one Dockerfile each). Images are pushed to GitHub Container Registry (GHCR) via GitHub Actions and referenced in a RunPod template.
 
 The original project goal was Stability Matrix — the repo name and GHCR image name (`stability-matrix-runpod`) reflect that, but the active implementation uses InvokeAI.
@@ -17,18 +19,18 @@ The original project goal was Stability Matrix — the repo name and GHCR image 
 - [start.sh](start.sh) — container entrypoint (shared by both variants); injects CivitAI token into `/workspace/invokeai/invokeai.yaml`, then starts code-server (port 8080), `invokeai-web` (port 9090), and the CivitAI Manager (port 8000) via the Server Admin process supervisor, then starts the Server Admin web app itself (port 8001)
 - [civitai_manager/](civitai_manager/) — FastAPI app for browsing/installing CivitAI models into InvokeAI; installed at `/opt/civitai_manager` (see Architecture Notes)
 - [server_admin/](server_admin/) — FastAPI app: system/GPU/network telemetry dashboard, start/stop/restart control over the other 3 services, and a log viewer; installed at `/opt/server_admin` (see Architecture Notes)
-- [.github/workflows/build.yml](.github/workflows/build.yml) — CI/CD: `build` (Dockerfile → `:main`) runs on every push to `main`; `build-4090` (Dockerfile.4090 → `:main-4090`) is manual-only (`workflow_dispatch`), since the 5090/default image covers ~99% of usage. Both push to `ghcr.io/spitznasio/stability-matrix-runpod`. Build cache for both jobs is a registry cache (`ghcr.io/.../stability-matrix-runpod:buildcache` / `:buildcache-4090`), not GHA's `type=gha` cache — the latter's 10GB repo-wide cap and slow blob writes were adding 40+ minutes to every 5090 build re-exporting cache layers.
+- [.github/workflows/build-v7.yml](.github/workflows/build-v7.yml) — builds, smoke-tests and pushes `:v7` on pushes to `main` or `invokeai-v7`. [build.yml](.github/workflows/build.yml) builds the deprecated v6 images (`:main`, `:main-4090`), manually only
 
 ## Build & Deploy Workflow
 
-**Trigger a new 5090 image build:** push to `main` — GitHub Actions builds and pushes `:main`.
+**Build v7:** push to `main` or `invokeai-v7` (or `gh workflow run build-v7.yml`). The image is pushed only if the smoke test passes.
 
-**Trigger a 4090 image build:** manual only — `gh workflow run build.yml` (or "Run workflow" in the Actions tab). A manual dispatch run always includes both `build` and `build-4090`; there's no way to run `build-4090` alone.
+**Build v6 (deprecated):** `gh workflow run build.yml` builds both v6 images.
 
 **Check build status:**
 
 ```bash
-gh run list --workflow=build.yml
+gh run list --workflow=build-v7.yml
 gh run view <run-id>
 ```
 
@@ -36,7 +38,7 @@ gh run view <run-id>
 
 ```bash
 ~/.local/bin/runpodctl template list
-~/.local/bin/runpodctl template update --id <id> --imageName ghcr.io/spitznasio/stability-matrix-runpod:main
+~/.local/bin/runpodctl template update --id <id> --imageName ghcr.io/spitznasio/stability-matrix-runpod:v7-<commit>
 ```
 
 **Manage pods:**

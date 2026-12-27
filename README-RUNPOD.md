@@ -1,6 +1,6 @@
 # InvokeAI on RunPod (5090 & 4090)
 
-**Looking for InvokeAI v7?** One image covers nearly every NVIDIA GPU: see [README-V7.md](README-V7.md). This page covers the v6 images.
+> **Deprecated:** this page covers the InvokeAI v6 images (`:main`, `:main-4090`), which are no longer updated. The published v6 images have known security problems, including pages that need no login. Use the v7 image instead; one image covers nearly every NVIDIA GPU: see [README-V7.md](README-V7.md).
 
 Run **InvokeAI** (Stable Diffusion), **code-server** (VS Code), a **CivitAI Model Manager**, a **Server Admin** dashboard, and a **OneDrive Sync Manager** together in one pod. Pick the image variant that matches your GPU, set one environment variable, and start generating.
 

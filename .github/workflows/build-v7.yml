@@ -5,7 +5,7 @@ name: Build InvokeAI v7 image
 on:
   workflow_dispatch:
   push:
-    branches: [invokeai-v7]
+    branches: [main, invokeai-v7]
     paths:
       - Dockerfile.v7
       - start-v7.sh

@@ -1,16 +1,8 @@
-name: Build and Push Docker Image
+name: Build v6 images (deprecated)
 
+# Manual only: v6 is deprecated, so a push never rebuilds its images. The
+# current image is v7, built by build-v7.yml.
 on:
-  push:
-    branches: [main, 6.13.6]
-    paths-ignore:
-      - '*.md'
-      - '*.code-workspace'
-      - 'docs/**'
-      - 'download_from_*.py'
-      - 'upload_*.py'
-      - 'plan-*.md'
-      - 'skills-lock.json'
   workflow_dispatch:
 
 permissions:
@@ -76,11 +68,7 @@ jobs:
           cache-from: type=registry,ref=ghcr.io/${{ github.repository_owner }}/stability-matrix-runpod:buildcache
           cache-to: type=registry,ref=ghcr.io/${{ github.repository_owner }}/stability-matrix-runpod:buildcache,mode=max
 
-  # Manual only (workflow_dispatch) — the 5090/default image covers ~99% of
-  # usage, so this doesn't run on every push to main. Trigger it from the
-  # Actions tab (or `gh workflow run build.yml`) when a 4090 image is needed.
   build-4090:
-    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - name: Free disk space
