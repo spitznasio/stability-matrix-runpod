@@ -1,14 +1,21 @@
 """Curated registry of the env vars Server Admin's Environment page can show
 and edit, plus the read/write logic for persisting edits to
-/workspace/server-admin/env-overrides.env (sourced by start.sh on boot, so
-edits survive a pod restart) and live-applying them to this process's
+/workspace/server-admin/env-overrides.env (so edits survive a pod restart) and live-applying them to this process's
 os.environ (so a supervised service restart picks them up immediately).
+
+At boot, start.sh and start-v7.sh eval this module's stdout: `export` lines for
+the registry's variables only. They never source the file itself, because
+anything able to write to the volume could then run commands or set LD_PRELOAD.
 """
 
 import os
 import shlex
+import tempfile
+import threading
 from dataclasses import dataclass
 from pathlib import Path
+
+from .web_security import has_line_breaker
 
 # SERVER_ADMIN_ENV_OVERRIDES_DIR lets this be pointed at a writable dir
 # during local development, where /workspace doesn't exist — same pattern as
@@ -75,6 +82,13 @@ REGISTRY: list[EnvVarSpec] = [
         sensitive=True,
         owner_service=None,
     ),
+    # --- InvokeAI (v6 images) ---
+    EnvVarSpec(
+        key="ALLOW_OPEN_INVOKEAI",
+        category="InvokeAI",
+        description="v6 images only: 1 opens InvokeAI on port 9090 without a login, to anybody who has the link.",
+        owner_service="invokeai",
+    ),
     # --- CivitAI Manager ---
     EnvVarSpec(
         key="CIVITAI_API_TOKEN",
@@ -107,7 +121,7 @@ REGISTRY: list[EnvVarSpec] = [
     EnvVarSpec(
         key="CIVITAI_MANAGER_USERNAME",
         category="CivitAI Manager",
-        description="Login username for the CivitAI Manager UI. Unset either this or the password to disable login.",
+        description="Login username for the CivitAI Manager UI.",
         owner_service="civitai-manager",
     ),
     EnvVarSpec(
@@ -278,7 +292,7 @@ REGISTRY: list[EnvVarSpec] = [
     EnvVarSpec(
         key="SERVER_ADMIN_USERNAME",
         category="Server Admin",
-        description="Login username for this dashboard. Unset either this or the password to disable login.",
+        description="Login username for this dashboard.",
         owner_service=None,
     ),
     EnvVarSpec(
@@ -318,6 +332,7 @@ REGISTRY: list[EnvVarSpec] = [
 ]
 
 _BY_KEY: dict[str, EnvVarSpec] = {spec.key: spec for spec in REGISTRY}
+_FILE_LOCK = threading.Lock()  # held from reading the file to replacing it
 
 
 def get_spec(key: str) -> EnvVarSpec:
@@ -348,7 +363,7 @@ def _read_overrides() -> dict[str, str]:
     if not OVERRIDES_FILE.exists():
         return {}
     overrides: dict[str, str] = {}
-    for line in OVERRIDES_FILE.read_text().splitlines():
+    for line in OVERRIDES_FILE.read_text().split("\n"):
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
@@ -358,7 +373,9 @@ def _read_overrides() -> dict[str, str]:
         except ValueError:
             # Malformed line (e.g. unmatched quotes) — ignore rather than crashing the UI.
             continue
-        overrides[key] = parts[0] if parts else ""
+        value = parts[0] if parts else ""
+        if key in _BY_KEY and not has_line_breaker(value):
+            overrides[key] = value
     return overrides
 
 
@@ -366,9 +383,15 @@ def _write_overrides(overrides: dict[str, str]) -> None:
     OVERRIDES_DIR.mkdir(parents=True, exist_ok=True)
     lines = [f"{key}={shlex.quote(value)}" for key, value in sorted(overrides.items())]
     content = "\n".join(lines) + ("\n" if lines else "")
-    tmp_path = OVERRIDES_FILE.with_suffix(".tmp")
-    tmp_path.write_text(content)
-    tmp_path.replace(OVERRIDES_FILE)
+    # mkstemp makes a private (0600) file with a name nobody else is using.
+    fd, tmp_name = tempfile.mkstemp(dir=OVERRIDES_DIR, prefix=".env-overrides-")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(content)
+        os.replace(tmp_name, OVERRIDES_FILE)
+    except BaseException:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
 
 
 def has_override(key: str) -> bool:
@@ -376,17 +399,21 @@ def has_override(key: str) -> bool:
 
 
 def set_value(key: str, value: str) -> None:
-    """Raises KeyError for an unknown key. Live-applies to os.environ before
+    """Raises KeyError for an unknown key, and ValueError for a value that can't be
+    stored on one line. Live-applies to os.environ before
     attempting to persist, so a persistence failure (e.g. /workspace not
     mounted) still leaves the in-memory value updated — an OSError from this
     function means "applied live, but not saved to disk", not "not applied".
     """
     if key not in _BY_KEY:
         raise KeyError(key)
-    os.environ[key] = value
-    overrides = _read_overrides()
-    overrides[key] = value
-    _write_overrides(overrides)
+    if has_line_breaker(value):
+        raise ValueError("it contains a line break or another control character")
+    with _FILE_LOCK:
+        os.environ[key] = value
+        overrides = _read_overrides()
+        overrides[key] = value
+        _write_overrides(overrides)
 
 
 def clear_value(key: str) -> None:
@@ -396,10 +423,16 @@ def clear_value(key: str) -> None:
     if key not in _BY_KEY:
         raise KeyError(key)
     original = _ORIGINAL_ENV.get(key)
-    if original is None:
-        os.environ.pop(key, None)
-    else:
-        os.environ[key] = original
-    overrides = _read_overrides()
-    overrides.pop(key, None)
-    _write_overrides(overrides)
+    with _FILE_LOCK:
+        if original is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = original
+        overrides = _read_overrides()
+        overrides.pop(key, None)
+        _write_overrides(overrides)
+
+
+if __name__ == "__main__":
+    for _key, _value in _read_overrides().items():
+        print(f"export {_key}={shlex.quote(_value)}")

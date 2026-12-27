@@ -1,9 +1,8 @@
-"""Works out every app's login at boot, so nothing in the v7 image starts open.
+"""Works out every app's login at boot, so no app starts open.
 
 One username and password (POD_USERNAME / POD_PASSWORD) cover every app, and an
 app's own variables override them. With no POD_PASSWORD, one is generated once
-and kept on the volume disk. start-v7.sh evals this module's stdout, which is
-shell `export` lines; anything meant for the pod log goes to stderr and never
+and kept on the volume disk. The boot scripts eval this module's stdout: shell `export` lines; anything meant for the pod log goes to stderr and never
 includes a password.
 """
 
@@ -62,10 +61,12 @@ def resolve(env: Mapping[str, str], path: Path) -> dict[str, str]:
     username = _get(env, "POD_USERNAME") or "admin"
     password = _get(env, "POD_PASSWORD") or _load_or_generate(path)
     resolved = {"POD_USERNAME": username, "POD_PASSWORD": password}
-    for key in _USERNAME_KEYS:
-        resolved[key] = _get(env, key) or username
-    for key in _PASSWORD_KEYS:
-        resolved[key] = _get(env, key) or password
+    # InvokeAI v6 has no login, and CivitAI Manager signs in if it is given one.
+    has_invoke_login = _get(env, "REQUIRE_LOGIN") is not None
+    for keys, default in ((_USERNAME_KEYS, username), (_PASSWORD_KEYS, password)):
+        for key in keys:
+            if has_invoke_login or not key.startswith("INVOKE_"):
+                resolved[key] = _get(env, key) or default
     # bcrypt reads at most 72 bytes and rejects anything longer.
     resolved["ONEDRIVE_MANAGER_PASSWORD_HASH"] = (
         _get(env, "ONEDRIVE_MANAGER_PASSWORD_HASH")

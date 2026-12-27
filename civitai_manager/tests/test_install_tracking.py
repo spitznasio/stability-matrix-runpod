@@ -20,8 +20,10 @@ class FakeInvoke:
         self.job_id = job_id
         self.refuse_update = refuse_update
         self.updates = []
+        self.tokens = []
 
     async def install_model(self, source, access_token=None, *, inplace=False, config=None):
+        self.tokens.append(access_token)
         return {"id": self.job_id, "status": "waiting"}
 
     async def get_install_job(self, job_id):
@@ -44,21 +46,21 @@ class FakeCivitAI:
 
 
 @pytest.fixture
-def saved(monkeypatch):
-    saved = {"sidecars": [], "errors": []}
+def saved(monkeypatch, civitai_session):
+    saved = {"sidecars": [], "errors": [], "session": civitai_session}
+    monkeypatch.setattr(main.config, "CIVITAI_API_TOKEN", "token")
     monkeypatch.setattr(main, "INSTALL_METADATA_POLL_SECONDS", 0.001)
     monkeypatch.setattr(main.metadata_store, "write_sidecar", lambda p, m: saved["sidecars"].append((p, m)))
     monkeypatch.setattr(main.metadata_store, "write_background_error", lambda p, m: saved["errors"].append((p, m)))
-    monkeypatch.setattr(main.config, "AUTH_USERNAME", "")
     return saved
 
 
-async def post(path, invoke, civitai=None, data=None):
+async def post(saved, path, invoke, civitai=None, data=None):
     main.app.state.invokeai = invoke
     main.app.state.civitai = civitai or FakeCivitAI()
     transport = httpx.ASGITransport(app=main.app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        response = await client.post(path, data=data)
+        response = await client.post(path, data=data, headers=saved["session"])
     await asyncio.gather(*list(main._background_install_tasks))
     return response
 
@@ -71,21 +73,22 @@ APPLIED = ("k1", {"trigger_phrases": ["oil painting"], "source_url": "https://ci
 @pytest.mark.parametrize("job_id", [0, 5])
 async def test_install_button_saves_details_and_trigger_words(saved, job_id):
     invoke = FakeInvoke(job_id)
-    assert (await post("/install", invoke, data=DIRECT)).status_code == 200
+    assert (await post(saved, "/install", invoke, data=DIRECT)).status_code == 200
     assert [path for path, _ in saved["sidecars"]] == ["a/lora.safetensors"]
     assert invoke.updates == [APPLIED]
+    assert invoke.tokens == ["token"]
     assert saved["errors"] == []
 
 
 async def test_install_button_leaves_trigger_words_alone_when_there_are_none(saved):
     invoke = FakeInvoke()
     civitai = FakeCivitAI({"id": 127139, "modelVersions": [{"id": 356771, "trainedWords": []}]})
-    await post("/install", invoke, civitai, DIRECT)
+    await post(saved, "/install", invoke, civitai, DIRECT)
     assert invoke.updates == [("k1", {"source_url": "https://civitai.com/models/127139"})]
 
 
 async def test_install_button_reports_unsaved_trigger_words_and_keeps_details(saved):
-    await post("/install", FakeInvoke(refuse_update=True), data=DIRECT)
+    await post(saved, "/install", FakeInvoke(refuse_update=True), data=DIRECT)
     assert len(saved["sidecars"]) == 1
     assert [path for path, _ in saved["errors"]] == ["a/lora.safetensors"]
 
@@ -99,6 +102,7 @@ async def test_downloads_install_saves_details_and_trigger_words(saved, monkeypa
         "trigger_words": ["oil painting"], "civitai_url": "https://civitai.com/models/127139",
     })
     invoke = FakeInvoke(job_id)
-    assert (await post("/downloads/lora.safetensors/install", invoke)).status_code == 200
+    assert (await post(saved, "/downloads/lora.safetensors/install", invoke)).status_code == 200
     assert invoke.updates == [APPLIED]
+    assert invoke.tokens == [None]  # a file on this pod needs no token
     assert len(saved["sidecars"]) == 1

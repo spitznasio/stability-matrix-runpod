@@ -40,13 +40,17 @@ CIVITAI_API_TOKEN=your_token_here
 
 **Optional:**
 
-- `CIVITAI_MANAGER_USERNAME` and `CIVITAI_MANAGER_PASSWORD` — if both are set, the CivitAI Manager UI requires login
+- `POD_USERNAME` and `POD_PASSWORD` — login for CivitAI Manager, Server Admin, OneDrive Sync Manager and code-server (code-server asks only for the password). **Set the password before the first start.** The username defaults to `admin`
+- `ALLOW_OPEN_INVOKEAI` — `1` opens InvokeAI on port 9090 to anybody with the link; see [InvokeAI](#invokeai--generate-images)
+- `ALLOW_HTTP_LOGIN` — `1` allows logins over plain HTTP, for example on the pod's public IP; RunPod's proxy links don't need it
+- `CIVITAI_MANAGER_USERNAME` and `CIVITAI_MANAGER_PASSWORD` — a separate login for CivitAI Manager
 - `CIVITAI_MANAGER_SESSION_SECRET` — signs the session cookie; if unset, sessions reset on restart
 - `CIVITAI_DOWNLOAD_DIR` — destination folder for CivitAI Manager's "Download to folder" (aria2) path; defaults to `/workspace/civitai-downloads`
-- `SERVER_ADMIN_USERNAME` and `SERVER_ADMIN_PASSWORD` — **strongly recommended**: if both are set, the Server Admin dashboard requires login. This app can stop/start every other service, so leaving it open is higher-risk than leaving CivitAI Manager open.
+- `SERVER_ADMIN_USERNAME` and `SERVER_ADMIN_PASSWORD` — a separate login for Server Admin
+- `CODE_SERVER_PASSWORD` — a separate password for code-server
 - `SERVER_ADMIN_SESSION_SECRET` — signs the Server Admin session cookie; if unset, sessions reset on restart
-- `ONEDRIVE_MANAGER_USERNAME` — local auth username for OneDrive Sync Manager
-- `ONEDRIVE_MANAGER_PASSWORD_HASH` — bcrypt hash for local auth password
+- `ONEDRIVE_MANAGER_USERNAME` — a separate username for OneDrive Sync Manager
+- `ONEDRIVE_MANAGER_PASSWORD_HASH` — bcrypt hash of a separate password for OneDrive Sync Manager
 - `ONEDRIVE_MANAGER_SESSION_SECRET` — session-signing secret for OneDrive Sync Manager
 - `ONEDRIVE_CLIENT_ID` — Microsoft app registration client ID (app must allow public client/device-code flow)
 - `ONEDRIVE_TENANT_ID` — optional, defaults to `common`
@@ -55,6 +59,8 @@ CIVITAI_API_TOKEN=your_token_here
 - `ONEDRIVE_SYNC_JOB_HISTORY_MAX_JOBS` — optional, defaults to `250` (oldest jobs are pruned)
 - `ONEDRIVE_SYNC_JOB_MAX_EVENTS` — optional, defaults to `200` (oldest events per job are pruned)
 - `ONEDRIVE_MANAGER_LOG_LEVEL` — optional, defaults to `INFO`; set to `DEBUG` for per-request detail (visible via Server Admin's log viewer, service key `onedrive-sync`)
+
+If you set no `POD_PASSWORD`, the pod generates one at first start. To read it, run `cat /workspace/server-admin/credentials.env` over SSH or in RunPod's web terminal.
 
 ### 3. Start the pod
 
@@ -68,7 +74,14 @@ Done! All services are now running.
 
 ### InvokeAI — Generate Images
 
-1. Click the **9090** proxy link (or `https://<pod-id>-9090.proxy.runpod.net`)
+InvokeAI v6 has no login, and RunPod's proxy links are public. So InvokeAI listens only inside the pod unless you choose otherwise:
+
+- **SSH tunnel (private):** run `ssh -L 9090:localhost:9090 root@<pod-ip> -p <ssh-port>` on your computer, then open <http://localhost:9090>. This needs `22/tcp` exposed and a public IP.
+- **Public link:** set `ALLOW_OPEN_INVOKEAI=1`, or set it on Server Admin's **Environment** page and restart InvokeAI. Anybody with the **9090** link can then use InvokeAI and see your images.
+
+Then:
+
+1. Open InvokeAI at one of those addresses
 2. Enter a text prompt (e.g., "a cat wearing sunglasses")
 3. Click **Generate**
 4. Download your image or view history
@@ -108,7 +121,7 @@ A centralized dashboard for managing all services running on the pod.
 3. Start, stop, or restart services (InvokeAI, code-server, CivitAI Manager, the aria2 RPC daemon, OneDrive Sync Manager)
 4. View live logs for each service for debugging
 
-**Note:** Set `SERVER_ADMIN_USERNAME` and `SERVER_ADMIN_PASSWORD` environment variables to enable login (recommended, since this app can control services).
+Settings saved on the **Environment** page are kept in `/workspace/server-admin/env-overrides.env`. Only the variables listed on that page are read from it.
 
 ### code-server — Terminal & Scripts
 

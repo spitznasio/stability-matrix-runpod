@@ -44,6 +44,8 @@ start_pod() {
     fail "services answered in time"
 }
 
+cookie() { sed -n 's/^set-cookie: \([^;]*\).*/Cookie: \1/Ip' "$WORK/$1" | head -1; }
+
 invoke_login() {
     curl -s -m 20 -H 'Content-Type: application/json' \
         -d "{\"identifier\": \"admin\", \"password\": \"$1\"}" http://localhost:9090/api/v1/auth/login
@@ -95,11 +97,15 @@ contains "code-server rejects a wrong password" "$(curl -s -d 'password=wrong' h
 for app in "8001 dashboard" "8000 installed"; do
     read -r port page <<< "$app"
     check "port $port redirects to login" "$(code "http://localhost:$port/$page")" 307
-    check "port $port login works" "$(code -c "$WORK/$port" --data-urlencode username=admin \
+    check "port $port login works" "$(code -D "$WORK/$port" --data-urlencode username=admin \
         --data-urlencode "password=$password" "http://localhost:$port/login")" 303
-    check "port $port opens after login" "$(code -b "$WORK/$port" "http://localhost:$port/$page")" 200
+    contains "port $port cookie is HTTPS-only" "$(tr '[:upper:]' '[:lower:]' < "$WORK/$port")" "; secure"
+    # Sent by hand, because curl may keep an HTTPS-only cookie off plain HTTP.
+    check "port $port opens after login" "$(code -H "$(cookie "$port")" "http://localhost:$port/$page")" 200
+    check "port $port refuses another site's request" "$(code -H 'Sec-Fetch-Site: same-site' \
+        --data-urlencode username=admin --data-urlencode "password=$password" "http://localhost:$port/login")" 403
 done
-installed=$(curl -s -m 30 -b "$WORK/8000" http://localhost:8000/installed)
+installed=$(curl -s -m 30 -H "$(cookie 8000)" http://localhost:8000/installed)
 for error in "rejected the request" "Could not reach" "timed out"; do
     lacks "CivitAI Manager reaches InvokeAI (no '$error')" "$installed" "$error"
 done
@@ -117,12 +123,17 @@ contains "a service can't be restarted without its login" "$session" "use: pod-s
 
 echo "== Stop, then a new container on the same volume"
 in_pod bash -c 'printf "cowsay==6.1\n" > "$INVOKEAI_ROOT/custom-node-requirements.txt"' > /dev/null
+in_pod bash -c 'printf "touch /workspace/ran\nLD_PRELOAD=/workspace/x.so\nCIVITAI_MANAGER_LOG_LEVEL=WARNING\n" \
+    > /workspace/server-admin/env-overrides.env' > /dev/null
 docker stop -t 90 "$NAME" > /dev/null
 check "stops cleanly" "$(docker inspect -f '{{.State.ExitCode}}' "$NAME")" 0
 contains "services were stopped" "$(docker logs "$NAME" 2>&1)" "[start] Stopped"
 docker rm "$NAME" > /dev/null
 start_pod
 lacks "administrator setup is skipped" "$(docker logs "$NAME" 2>&1)" "creating the administrator privately"
+contains "a saved setting is applied" "$(in_pod cat /run/pod-environment)" "CIVITAI_MANAGER_LOG_LEVEL=WARNING"
+lacks "an unknown saved setting is ignored" "$(in_pod cat /run/pod-environment)" "LD_PRELOAD"
+check "the saved settings file is not executed" "$(in_pod bash -c 'ls /workspace/ran 2> /dev/null')" ""
 contains "the same password still works" "$(invoke_login "$password")" '"token"'
 contains "custom-node package was reinstalled" \
     "$(in_pod /opt/venv/bin/python -c 'import cowsay; print(cowsay.__file__)')" "/opt/venv/"

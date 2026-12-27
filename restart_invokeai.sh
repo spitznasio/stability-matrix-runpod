@@ -10,6 +10,12 @@ LOG_FILE="${INVOKEAI_LOG_FILE:-$LOG_DIR/invokeai.log}"
 STOP_TIMEOUT="${INVOKEAI_STOP_TIMEOUT:-60}"
 POLL_INTERVAL="${INVOKEAI_POLL_INTERVAL:-1}"
 
+# InvokeAI v6 has no login, so keep it off the public port unless that is allowed.
+case "${ALLOW_OPEN_INVOKEAI:-}" in
+  1 | true | True | TRUE | yes | Yes | YES) ;;
+  *) export INVOKEAI_HOST=127.0.0.1 ;;
+esac
+
 usage() {
   cat <<'EOF'
 Usage:

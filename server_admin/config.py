@@ -1,15 +1,14 @@
 import os
-import secrets
 
-# Login for the Server Admin UI. Unset by default — set both as RunPod env
-# vars to require login; if either is missing, login is disabled. This app
-# can stop/start services, so leaving it open is higher-risk than CivitAI
-# Manager's equivalent setting.
+from .web_security import session_secret
+
+# Login for the Server Admin UI, set at boot by credentials.py. Without both,
+# the app answers every page with "login not configured".
 AUTH_USERNAME = os.environ.get("SERVER_ADMIN_USERNAME")
 AUTH_PASSWORD = os.environ.get("SERVER_ADMIN_PASSWORD")
-# Signs the session cookie. If not set explicitly, a random secret is
+# Signs the session cookie. If unset or blank, a random secret is
 # generated per process start, so existing sessions are invalidated on restart.
-SESSION_SECRET = os.environ.get("SERVER_ADMIN_SESSION_SECRET", secrets.token_hex(32))
+SESSION_SECRET = session_secret(os.environ, "SERVER_ADMIN_SESSION_SECRET")
 
 LOG_TAIL_LINES = int(os.environ.get("SERVER_ADMIN_LOG_TAIL_LINES", "200"))
 MAX_LOG_TAIL_LINES = int(os.environ.get("SERVER_ADMIN_MAX_LOG_TAIL_LINES", "5000"))

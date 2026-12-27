@@ -70,8 +70,9 @@ def test_code_server_real_process_is_recognised():
     ],
 )
 @pytest.mark.parametrize("blank", [None, "", "  "])
-def test_refuses_to_start_without_login(monkeypatch, launched, key, missing, blank):
-    env = {**LOGINS, "POD_PASSWORD": "pw"}
+@pytest.mark.parametrize("require_login", ["", "1"])  # v6, v7
+def test_refuses_to_start_without_login(monkeypatch, launched, key, missing, blank, require_login):
+    env = {**LOGINS, "POD_PASSWORD": "pw", "REQUIRE_LOGIN": require_login}
     env.pop(missing)
     if blank is not None:
         env[missing] = blank
@@ -90,9 +91,9 @@ def test_restart_without_login_leaves_the_service_running(monkeypatch, launched)
         service.restart()
 
 
-def test_v6_starts_without_logins(monkeypatch, launched):
-    set_env(monkeypatch, {})
-    for key, spec in build_services({}).items():
+def test_v6_needs_no_invokeai_login(monkeypatch, launched):
+    set_env(monkeypatch, {k: v for k, v in LOGINS.items() if k != "REQUIRE_LOGIN" and not k.startswith("INVOKE_")})
+    for spec in build_services(os.environ).values():
         ManagedService(spec).start()
     assert len(launched) == 5
 
@@ -105,11 +106,27 @@ def test_invokeai_is_private_until_it_has_an_administrator(monkeypatch, launched
     assert launched[0][1]["INVOKEAI_HOST"] == host
 
 
-def test_v6_invokeai_is_public_without_checking(monkeypatch, launched):
-    set_env(monkeypatch, {})
+@pytest.mark.parametrize(
+    "allow, host", [(None, "127.0.0.1"), ("", "127.0.0.1"), ("0", "127.0.0.1"), ("1", "0.0.0.0"), ("true", "0.0.0.0")]
+)
+def test_v6_invokeai_is_private_unless_allowed(monkeypatch, launched, allow, host):
+    """v6 has no login of its own. Its image sets INVOKEAI_HOST=0.0.0.0."""
+    set_env(monkeypatch, {"INVOKEAI_HOST": "0.0.0.0"})
     monkeypatch.setattr(supervisor, "has_admin", lambda path: pytest.fail("v6 has no accounts"))
-    ManagedService(build_services({})["invokeai"]).start()
-    assert launched[0][1]["INVOKEAI_HOST"] == "0.0.0.0"
+    service = ManagedService(build_services(os.environ)["invokeai"])
+    # Read when it starts, so an edit on the Environment page applies on restart.
+    monkeypatch.delenv("ALLOW_OPEN_INVOKEAI", raising=False)
+    if allow is not None:
+        monkeypatch.setenv("ALLOW_OPEN_INVOKEAI", allow)
+    service.start()
+    assert launched[0][1]["INVOKEAI_HOST"] == host
+
+
+def test_allowing_an_open_v6_does_not_open_v7(monkeypatch, launched):
+    set_env(monkeypatch, {**LOGINS, "INVOKEAI_HOST": "0.0.0.0", "ALLOW_OPEN_INVOKEAI": "1"})
+    monkeypatch.setattr(supervisor, "has_admin", lambda path: False)
+    ManagedService(build_services(os.environ)["invokeai"]).start()
+    assert launched[0][1]["INVOKEAI_HOST"] == "127.0.0.1"
 
 
 def test_crash_recovery_survives_a_service_without_login(monkeypatch, launched):
@@ -121,9 +138,8 @@ def test_crash_recovery_survives_a_service_without_login(monkeypatch, launched):
     assert manager.check_and_recover() == ["aria2-rpc"]
 
 
-def test_dashboard_explains_a_refused_start(monkeypatch, launched):
+def test_dashboard_explains_a_refused_start(monkeypatch, launched, admin_session):
     set_env(monkeypatch, {"REQUIRE_LOGIN": "1"})
-    monkeypatch.setattr(main.config, "AUTH_USERNAME", None)
-    response = TestClient(main.app).post("/services/code-server/start", headers={"HX-Request": "true"})
+    response = TestClient(main.app).post("/services/code-server/start", headers={**admin_session, "HX-Request": "true"})
     assert response.status_code == 200
     assert "CODE_SERVER_PASSWORD" in response.text

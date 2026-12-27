@@ -22,6 +22,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import config
 from .invoke_setup import has_admin
+from .web_security import is_on
 
 STATE_DIR = Path(os.environ.get("SERVER_ADMIN_STATE_DIR", "/tmp/server-admin"))
 LOG_DIR = STATE_DIR / "logs"
@@ -67,6 +68,11 @@ def build_services(env: Mapping[str, str]) -> dict[str, ServiceSpec]:
     require_login = bool(env.get("REQUIRE_LOGIN"))
     invoke_db = Path(env.get("INVOKEAI_ROOT", "/workspace/invokeai")) / "databases" / "invokeai.db"
 
+    def private_unless_allowed() -> dict[str, str]:
+        # InvokeAI v6 has no login, so on the public port anybody with the link
+        # could use it. Read at start, so an edit applies on a restart.
+        return {} if is_on(os.environ.get("ALLOW_OPEN_INVOKEAI")) else {"INVOKEAI_HOST": "127.0.0.1"}
+
     def private_until_claimed() -> dict[str, str]:
         # The first visitor to a new InvokeAI v7 becomes its administrator, so
         # however it gets started, it stays off the public port until it has one.
@@ -85,7 +91,7 @@ def build_services(env: Mapping[str, str]) -> dict[str, ServiceSpec]:
                 "INVOKEAI_HOST": env.get("INVOKEAI_HOST", "0.0.0.0"),
                 "INVOKEAI_PORT": env.get("INVOKEAI_PORT", "9090"),
             },
-            start_env=private_until_claimed if require_login else None,
+            start_env=private_until_claimed if require_login else private_unless_allowed,
         ),
         "code-server": ServiceSpec(
             key="code-server",
@@ -95,7 +101,7 @@ def build_services(env: Mapping[str, str]) -> dict[str, ServiceSpec]:
                 "--bind-addr",
                 "0.0.0.0:8080",
                 "--auth",
-                "password" if code_server_password else "none",
+                "password",
                 "--disable-telemetry",
                 "/workspace",
             ],
@@ -127,9 +133,9 @@ def build_services(env: Mapping[str, str]) -> dict[str, ServiceSpec]:
             required_env=(
                 "CIVITAI_MANAGER_USERNAME",
                 "CIVITAI_MANAGER_PASSWORD",
-                "INVOKE_ADMIN_USERNAME",
-                "INVOKE_ADMIN_PASSWORD",
                 "ARIA2_RPC_SECRET",
+                # What it signs in to InvokeAI v7 with; v6 has no accounts.
+                *(("INVOKE_ADMIN_USERNAME", "INVOKE_ADMIN_PASSWORD") if require_login else ()),
             ),
         ),
         "onedrive-sync": ServiceSpec(
@@ -222,8 +228,6 @@ class ManagedService:
         return ServiceStatus(running=True, pid=pid, uptime_s=self._uptime(pid), desired=desired, crashed=False)
 
     def _check_login(self) -> None:
-        if not os.environ.get("REQUIRE_LOGIN"):
-            return
         missing = [key for key in self.spec.required_env if not os.environ.get(key, "").strip()]
         if missing:
             raise LoginNotConfigured(f"{self.spec.display_name} was not started: {', '.join(missing)} not set")
@@ -450,8 +454,10 @@ def _cli() -> None:
     try:
         result = getattr(svc, action)()
     except LoginNotConfigured as exc:
-        # Terminals don't have the logins that boot works out; pod-service does.
-        print(f"{exc}. Logins are not loaded in this shell; use: pod-service {action} {key}", file=sys.stderr)
+        # Terminals don't have the logins that boot works out. The v7 image has
+        # pod-service, which loads them.
+        advice = f"use: pod-service {action} {key}" if os.environ.get("REQUIRE_LOGIN") else "use Server Admin's Services page"
+        print(f"{exc}. Logins are not loaded in this shell; {advice}", file=sys.stderr)
         raise SystemExit(2)
     print(result)
 

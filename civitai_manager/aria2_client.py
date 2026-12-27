@@ -6,6 +6,7 @@ from pathlib import Path, PurePosixPath
 import httpx
 
 from . import config
+from .urls import is_civitai_url
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +51,8 @@ class Aria2Client:
         return body["result"]
 
     async def add_download(self, url: str, filename: str, sha256: str | None = None) -> str:
+        if not is_civitai_url(url):
+            raise ValueError("not a CivitAI address")
         options: dict[str, object] = {
             "dir": config.CIVITAI_DOWNLOAD_DIR,
             "out": _sanitize_filename(filename),

@@ -1,5 +1,6 @@
 import os
-import secrets
+
+from server_admin.web_security import session_secret
 
 CIVITAI_API_TOKEN = os.environ.get("CIVITAI_API_TOKEN")
 CIVITAI_BASE_URL = os.environ.get("CIVITAI_BASE_URL", "https://civitai.com/api/v1")
@@ -14,13 +15,13 @@ INVOKEAI_PASSWORD = os.environ.get("INVOKE_ADMIN_PASSWORD")
 # downloads, and auth events.
 LOG_LEVEL = os.environ.get("CIVITAI_MANAGER_LOG_LEVEL", "INFO")
 
-# Login for the CivitAI Manager UI itself. Unset by default — set both as
-# RunPod env vars to require login; if either is missing, login is disabled.
+# Login for the CivitAI Manager UI itself, set at boot by server_admin's
+# credentials.py. Without both, every page answers "login not configured".
 AUTH_USERNAME = os.environ.get("CIVITAI_MANAGER_USERNAME")
 AUTH_PASSWORD = os.environ.get("CIVITAI_MANAGER_PASSWORD")
-# Signs the session cookie. If not set explicitly, a random secret is generated
+# Signs the session cookie. If unset or blank, a random secret is generated
 # per process start, so existing sessions are simply invalidated on restart.
-SESSION_SECRET = os.environ.get("CIVITAI_MANAGER_SESSION_SECRET", secrets.token_hex(32))
+SESSION_SECRET = session_secret(os.environ, "CIVITAI_MANAGER_SESSION_SECRET")
 
 # In-memory cache for CivitAI API responses, to stay under CivitAI's rate limits.
 CIVITAI_CACHE_TTL_SECONDS = int(os.environ.get("CIVITAI_CACHE_TTL_SECONDS", "3600"))

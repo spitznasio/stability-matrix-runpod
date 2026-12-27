@@ -71,11 +71,10 @@ def test_health_ignores_missing_utilization(nvml):
     assert severity.compute_health(system, gpu.get_gpu_telemetry()) == "ok"
 
 
-def test_dashboard_renders_without_utilization(nvml, monkeypatch):
-    monkeypatch.setattr(main.config, "AUTH_USERNAME", None)
+def test_dashboard_renders_without_utilization(nvml, admin_session):
     # No context manager: the background telemetry loops aren't needed here.
     client = TestClient(main.app)
     for path in ("/dashboard", "/dashboard/gpu"):
-        response = client.get(path)
+        response = client.get(path, headers=admin_session)
         assert response.status_code == 200, path
         assert "N/A" in response.text, path

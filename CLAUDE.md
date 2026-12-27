@@ -58,6 +58,18 @@ gh run view <run-id>
 - **Data is in `/workspace/invokeai7`.** Never point v7 at `/workspace/invokeai`: it converts a v6 database irreversibly.
 - `server_admin/` and `civitai_manager/` are shared with the v6 images. With the v7 variables unset they must behave as v6.
 
+## Security rules (all images)
+
+RunPod's proxy links are public, so nothing may be reachable without a login.
+
+- **Every app fails closed.** `start.sh` and `start-v7.sh` both eval `server_admin.credentials` before starting anything; the supervisor refuses to start a service whose `required_env` is missing; `web_security.RequireLogin` answers 503 when an app has no login configured. Never add an "unset means open" path.
+- **InvokeAI v6 has no login**, so the supervisor forces it onto 127.0.0.1 unless `ALLOW_OPEN_INVOKEAI=1`. The images' `INVOKEAI_HOST=0.0.0.0` doesn't override that. `restart_invokeai.sh` follows the same rule.
+- **`server_admin/web_security.py` is shared by all three web apps**: login check, `SameOriginOnly` (refuses even same-site requests, because other pods share `proxy.runpod.net`), login throttle, safe `next=` redirects, session secrets, and a log formatter that escapes line breaks and hides tokens.
+- **Never `source` `env-overrides.env`.** The boot scripts eval the output of `python -m server_admin.env_vars`, which prints only registry variables.
+- **The CivitAI token goes only to CivitAI**: `civitai_manager/urls.py` checks every submitted download address, and `invoke_config.PATTERNS` are anchored because InvokeAI uses `re.search`.
+- **OneDrive Sync never uploads the pod's secrets** (`sync_engine._is_protected`). Add any new secret location there.
+- Server Admin loads no third-party scripts; htmx is vendored in `server_admin/static`.
+
 ## Architecture Notes
 
 ### Two-stage PyTorch install (critical, 5090 only)
@@ -68,7 +80,7 @@ In `Dockerfile`, InvokeAI is installed first with plain `pip install invokeai` s
 
 ### CivitAI Manager (port 8000)
 
-A separate FastAPI app (`civitai_manager/`) for browsing and installing CivitAI models into InvokeAI. Installed at `/opt/civitai_manager` rather than `/workspace` because `/workspace` is overlaid by the RunPod volume disk at runtime, which would hide app code baked into the image. Login is optional: gated by `CIVITAI_MANAGER_USERNAME`/`CIVITAI_MANAGER_PASSWORD` (`civitai_manager/config.py`); if either is unset, the UI is unprotected. The session-signing secret (`CIVITAI_MANAGER_SESSION_SECRET`) falls back to a random value generated per process start when unset, so all sessions are invalidated on every container restart.
+A separate FastAPI app (`civitai_manager/`) for browsing and installing CivitAI models into InvokeAI. Installed at `/opt/civitai_manager` rather than `/workspace` because `/workspace` is overlaid by the RunPod volume disk at runtime, which would hide app code baked into the image. Login: `CIVITAI_MANAGER_USERNAME`/`CIVITAI_MANAGER_PASSWORD` (`civitai_manager/config.py`), filled in at boot from the pod's login. The session-signing secret (`CIVITAI_MANAGER_SESSION_SECRET`) falls back to a random value generated per process start when unset or blank, so all sessions are invalidated on every container restart.
 
 InvokeAI's `POST /api/v2/models/install` (v6.12.0/v6.13.0+) takes `source` and `access_token` as **query params** (plain strings), plus an optional `inplace` query param — the JSON body is reserved for `ModelRecordChanges` config override (description, trigger_phrases, source_url, etc.; send `{}` if unused). `invokeai_client.py`'s `install_model(source, access_token=None, *, inplace=False, config=None)` wraps this correctly. The `inplace` parameter is only used for local filesystem paths (the Downloads feature uses this to avoid duplicating large checkpoints).
 
@@ -86,7 +98,7 @@ When the manager's `/install` endpoint returns the generic "InvokeAI is not read
 
 ### Server Admin (port 8001)
 
-A separate FastAPI app (`server_admin/`) — a simpler, container-focused Webmin alternative. Installed at `/opt/server_admin` for the same reason as CivitAI Manager (the `/workspace` volume disk overlay would hide it otherwise). It has its **own**, separate login from CivitAI Manager: gated by `SERVER_ADMIN_USERNAME`/`SERVER_ADMIN_PASSWORD` (`server_admin/config.py`), with its own session cookie (`server_admin_session`) and its own `SERVER_ADMIN_SESSION_SECRET` fallback behavior (random per process start if unset). **Because this app can stop/start the other services, leaving auth unset here is higher-risk than for CivitAI Manager** — set both env vars in any non-trivial deployment.
+A separate FastAPI app (`server_admin/`) — a simpler, container-focused Webmin alternative. Installed at `/opt/server_admin` for the same reason as CivitAI Manager (the `/workspace` volume disk overlay would hide it otherwise). It has its **own**, separate login from CivitAI Manager: gated by `SERVER_ADMIN_USERNAME`/`SERVER_ADMIN_PASSWORD` (`server_admin/config.py`), with its own session cookie (`server_admin_session`) and its own `SERVER_ADMIN_SESSION_SECRET` fallback behavior (random per process start if unset).
 
 `server_admin/supervisor.py` is a pure-stdlib process supervisor (`ServiceManager`/`ManagedService`/`ServiceSpec`) that generalizes the PID-file pattern from `restart_invokeai.sh` to all managed services (InvokeAI, code-server, CivitAI Manager, the aria2 RPC daemon, and OneDrive Sync Manager — see `SERVICES` in `supervisor.py` for the current list). It tracks each service's PID file and log file under `/tmp/server-admin/` (not `/workspace` — these processes don't survive a pod restart anyway, so there's no need to persist supervisor state on the volume disk), and falls back to scanning `/proc/*/cmdline` to adopt a process that's running but whose PID file is missing or stale. `start.sh` launches every managed service through this supervisor (`python3 -m server_admin.supervisor start <key>`) instead of bare `&` backgrounding, so the dashboard's Services page has accurate status from boot and every service's logs are visible in the Logs page. Adding a new supervised service is just a new `ServiceSpec` entry in `SERVICES` plus a `python3 -m server_admin.supervisor start <key>` line in `start.sh` — Start/Stop/Restart/Status and log viewing come for free. `restart_invokeai.sh` is left in place as a manual escape hatch independent of the supervisor — it's now redundant for normal operation but still works as a fallback.
 
@@ -100,7 +112,7 @@ Network telemetry (`server_admin/telemetry/network.py`) computes throughput from
 
 Log search (`server_admin/logs.py`'s `search_log()`) is a separate, on-demand code path from the always-polled tail (`tail_log()`) — it streams the file forward line-by-line (substring or opt-in regex, both ANSI-stripped before matching, since InvokeAI's real logs are ANSI-colored) rather than reusing the tail's backward-chunk read, which is tail-specific. `/logs/download/{service}` streams the raw log file for offline viewing/grepping.
 
-**Environment variable management** (`server_admin/env_vars.py`, `/environment` page): a curated `REGISTRY` of `EnvVarSpec` entries (app-relevant vars plus CUDA vars — not all of `os.environ`, to keep the exposed surface bounded) backs a view/edit UI. Edits are written to `/workspace/server-admin/env-overrides.env` (`KEY=value`, `shlex.quote`d) — a new file on the volume disk, distinct from the supervisor's ephemeral `/tmp/server-admin/` state dir — and `start.sh` sources it as the very first thing it does, so overrides win over the pod's originally injected values and survive a pod restart. Saving also live-applies the value to Server Admin's own `os.environ` immediately, so restarting the owning service (`EnvVarSpec.owner_service`, a `server_admin.supervisor.SERVICES` key) via the existing `POST /services/{key}/restart` picks up the change right away without a pod restart. Vars with `owner_service=None` — `SERVER_ADMIN_*` (Server Admin isn't itself a supervised service, so it can't restart itself) and `ARIA2_RPC_SECRET` (baked into `aria2-rpc`'s launch command at `supervisor.py` import time, so a supervised restart wouldn't actually pick up a new value — see that `ServiceSpec`'s `start_cmd`) — are pod-restart-only; the UI shows a static note instead of a restart button for these. Sensitive values are masked by default and only sent to the browser in full via an explicit reveal action. Only registry keys are editable — there's no way to add an arbitrary new env var name through this UI.
+**Environment variable management** (`server_admin/env_vars.py`, `/environment` page): a curated `REGISTRY` of `EnvVarSpec` entries (app-relevant vars plus CUDA vars — not all of `os.environ`, to keep the exposed surface bounded) backs a view/edit UI. Edits are written to `/workspace/server-admin/env-overrides.env` (`KEY=value`, `shlex.quote`d) — a new file on the volume disk, distinct from the supervisor's ephemeral `/tmp/server-admin/` state dir — and `start.sh` loads it as the very first thing it does (see Security rules), so overrides win over the pod's originally injected values and survive a pod restart. Saving also live-applies the value to Server Admin's own `os.environ` immediately, so restarting the owning service (`EnvVarSpec.owner_service`, a `server_admin.supervisor.SERVICES` key) via the existing `POST /services/{key}/restart` picks up the change right away without a pod restart. Vars with `owner_service=None` — `SERVER_ADMIN_*` (Server Admin isn't itself a supervised service, so it can't restart itself) and `ARIA2_RPC_SECRET` (baked into `aria2-rpc`'s launch command at `supervisor.py` import time, so a supervised restart wouldn't actually pick up a new value — see that `ServiceSpec`'s `start_cmd`) — are pod-restart-only; the UI shows a static note instead of a restart button for these. Sensitive values are masked by default and only sent to the browser in full via an explicit reveal action. Only registry keys are editable — there's no way to add an arbitrary new env var name through this UI.
 
 ### aria2 download-to-folder (port 8000, "Download to folder" button)
 
@@ -112,7 +124,7 @@ When a file is downloaded through the app, a sidecar JSON file (`<filename>.civi
 
 ### InvokeAI config injection
 
-`start.sh` reads `/workspace/invokeai/invokeai.yaml` at container start, not at image build time, so the CivitAI and HuggingFace tokens (set as RunPod env vars `CIVITAI_API_TOKEN` / `HF_TOKEN`) are written into its `remote_api_tokens` list (matched by URL regex: `civitai.com`/`civitai.red` for CivitAI, `huggingface.co` for HuggingFace) before the server launches. This is InvokeAI's own model manager's only way to authenticate downloads — it does not read `HF_TOKEN` itself; that var only authenticates standalone `huggingface-cli`/`huggingface_hub` usage in a terminal, not InvokeAI's internal downloader. The config file lives on the volume disk and persists across pod restarts.
+`start.sh` runs `server_admin/invoke_config.py` on `/workspace/invokeai/invokeai.yaml` at container start, not at image build time, so the CivitAI and HuggingFace tokens (set as RunPod env vars `CIVITAI_API_TOKEN` / `HF_TOKEN`) are written into its `remote_api_tokens` list (matched by anchored URL regex; entries for other sites are kept) before the server launches. This is InvokeAI's own model manager's only way to authenticate downloads — it does not read `HF_TOKEN` itself; that var only authenticates standalone `huggingface-cli`/`huggingface_hub` usage in a terminal, not InvokeAI's internal downloader. The config file lives on the volume disk and persists across pod restarts.
 
 ### Volume disk at /workspace
 
@@ -136,10 +148,13 @@ All InvokeAI state (`INVOKEAI_ROOT=/workspace/invokeai`) lives on the RunPod vol
 | `PYTORCH_CUDA_ALLOC_CONF` | Set to `backend:cudaMallocAsync` in image; override with `max_split_size_mb:512,expandable_segments:True` if OOM during tiling |
 | `CUDA_CACHE_MAXSIZE` | `4294967296` (4 GB shader cache) |
 | `HF_HUB_ENABLE_HF_TRANSFER` | Enables Rust-based fast transfer for HuggingFace downloads |
-| `CIVITAI_MANAGER_USERNAME` / `CIVITAI_MANAGER_PASSWORD` | Login for the CivitAI Manager UI (port 8000); unset either to disable login |
+| `POD_USERNAME` / `POD_PASSWORD` | Login for every app without its own; the password is generated into `/workspace/server-admin/credentials.env` if unset |
+| `ALLOW_OPEN_INVOKEAI` | v6 only: `1` opens InvokeAI (no login) on port 9090 to anybody with the link |
+| `ALLOW_HTTP_LOGIN` | `1` lets session cookies work over plain HTTP |
+| `CIVITAI_MANAGER_USERNAME` / `CIVITAI_MANAGER_PASSWORD` | Separate login for the CivitAI Manager UI (port 8000) |
 | `CIVITAI_MANAGER_SESSION_SECRET` | Signs the CivitAI Manager session cookie; if unset, a random secret is generated per process start (sessions reset on restart) |
 | `CIVITAI_MANAGER_LOG_LEVEL` | Verbosity of CivitAI Manager's own log messages (visible via Server Admin's log viewer, service key `civitai-manager`); default `INFO`, set to `DEBUG` for per-request detail |
-| `SERVER_ADMIN_USERNAME` / `SERVER_ADMIN_PASSWORD` | Login for the Server Admin UI (port 8001); unset either to disable login. **This app can stop/start services — leaving it open is higher-risk than CivitAI Manager.** |
+| `SERVER_ADMIN_USERNAME` / `SERVER_ADMIN_PASSWORD` | Separate login for the Server Admin UI (port 8001) |
 | `SERVER_ADMIN_SESSION_SECRET` | Signs the Server Admin session cookie; if unset, a random secret is generated per process start (sessions reset on restart) |
 | `SERVER_ADMIN_AUTO_RESTART` | Comma-separated allowlist of service keys to auto-restart when they crash (die without being stopped via the dashboard), e.g. `invokeai,aria2-rpc`; empty by default (opt-in per service) |
 | `SERVER_ADMIN_CRASH_MONITOR_INTERVAL_S` | How often (seconds) the background monitor checks for crashed services; default `10` |

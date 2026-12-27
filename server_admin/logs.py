@@ -5,6 +5,9 @@ from pathlib import Path
 from .supervisor import SERVICES
 
 _CHUNK_SIZE = 64 * 1024
+# Bounds on what one page load can cost, whatever a service writes to its log.
+MAX_TAIL_BYTES = 2 * 1024 * 1024
+MAX_LINE_CHARS = 4000
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 
@@ -14,28 +17,36 @@ def tail_log(service_key: str, lines: int = 200) -> list[str]:
         raise KeyError(service_key)
     if not spec.log_file.exists():
         return []
-    return _tail_file(spec.log_file, lines)
+    return _tail_file(spec.log_file, max(1, lines))
 
 
 def _tail_file(path: Path, lines: int) -> list[str]:
     with open(path, "rb") as f:
         f.seek(0, 2)
         file_size = f.tell()
-        block = b""
+        oldest = max(0, file_size - MAX_TAIL_BYTES)
+        chunks = []
         newline_count = 0
         pos = file_size
 
-        while pos > 0 and newline_count <= lines:
-            read_size = min(_CHUNK_SIZE, pos)
+        while pos > oldest and newline_count <= lines:
+            read_size = min(_CHUNK_SIZE, pos - oldest)
             pos -= read_size
             f.seek(pos)
-            block = f.read(read_size) + block
-            newline_count = block.count(b"\n")
+            chunks.append(f.read(read_size))
+            newline_count += chunks[-1].count(b"\n")
 
-        text = block.decode("utf-8", errors="replace")
+    text = b"".join(reversed(chunks)).decode("utf-8", errors="replace")
+    # Only "\n" ends a line: str.splitlines() also breaks at characters that a
+    # logged request can contain, which would let it forge a log entry.
+    result = text.removesuffix("\n").split("\n") if text else []
+    return [_shorten(line) for line in result[-lines:]]
 
-    result = text.splitlines()
-    return result[-lines:]
+
+def _shorten(line: str) -> str:
+    # A progress bar rewrites its line with "\r"; show its latest state.
+    line = line.rstrip("\r").rsplit("\r", 1)[-1]
+    return line if len(line) <= MAX_LINE_CHARS else line[:MAX_LINE_CHARS] + " … (shortened)"
 
 
 def log_file_path(service_key: str) -> Path:

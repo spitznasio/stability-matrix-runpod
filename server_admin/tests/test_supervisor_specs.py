@@ -23,8 +23,6 @@ def test_defaults_match_v6():
         "INVOKEAI_HOST": "0.0.0.0",
         "INVOKEAI_PORT": "9090",
     }
-    assert _after(services["code-server"].start_cmd, "--auth") == "none"
-    assert services["code-server"].env_overrides == {}
     for key in ("civitai-manager", "onedrive-sync"):
         assert services[key].start_cmd[0] == "uvicorn"
         assert _after(services[key].start_cmd, "--app-dir") == "/opt"
@@ -38,7 +36,12 @@ def test_v7_paths():
         assert _after(services[key].start_cmd, "--app-dir") == "/opt/apps"
 
 
-def test_code_server_password_enables_auth():
+@pytest.mark.parametrize("env", [{}, {"CODE_SERVER_PASSWORD": ""}, {"CODE_SERVER_PASSWORD": "pw"}, V7])
+def test_code_server_always_asks_for_a_password(env):
+    assert _after(build_services(env)["code-server"].start_cmd, "--auth") == "password"
+
+
+def test_code_server_password_is_passed_privately():
     spec = build_services({"CODE_SERVER_PASSWORD": "pw"})["code-server"]
     assert _after(spec.start_cmd, "--auth") == "password"
     assert spec.env_overrides["PASSWORD"] == "pw"
@@ -62,11 +65,12 @@ def test_onedrive_health_is_checked():
     assert health.HEALTH_TARGETS["onedrive-sync"][0] == "http://127.0.0.1:8002/health"
 
 
+@pytest.mark.parametrize("require_login, advice", [("1", "pod-service"), ("", "Server Admin")])
 @pytest.mark.parametrize("action", ["start", "restart"])
-def test_cli_refuses_to_start_apps_without_logins(monkeypatch, capsys, action):
+def test_cli_refuses_to_start_apps_without_logins(monkeypatch, capsys, action, require_login, advice):
     """An SSH session has no passwords in its environment, so starting a
     service from one would bring it up open."""
-    monkeypatch.setenv("REQUIRE_LOGIN", "1")
+    monkeypatch.setenv("REQUIRE_LOGIN", require_login)
     # RunPod's own terminal has the template's password, but not the logins
     # that boot works out from it.
     monkeypatch.setenv("POD_PASSWORD", "pw")
@@ -76,4 +80,4 @@ def test_cli_refuses_to_start_apps_without_logins(monkeypatch, capsys, action):
     with pytest.raises(SystemExit) as exc:
         supervisor._cli()
     assert exc.value.code == 2
-    assert "pod-service" in capsys.readouterr().err
+    assert advice in capsys.readouterr().err

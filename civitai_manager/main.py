@@ -1,18 +1,30 @@
 import asyncio
 import logging
+import os
 import secrets
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Annotated
 from urllib.parse import quote, unquote, urlencode
 
 import httpx
 from fastapi import FastAPI, Form, Request
+from fastapi import Path as PathParam
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.sessions import SessionMiddleware
+
+from server_admin.web_security import (
+    LoginThrottle,
+    RequireLogin,
+    SameOriginOnly,
+    configure_logging,
+    cookies_need_https,
+    safe_next,
+    wait_message,
+)
 
 from . import config, downloads, metadata_store
 from .aria2_client import Aria2Client
@@ -22,16 +34,15 @@ from .errors import summarize_upstream_error
 from .formatting import format_commercial_use
 from .invokeai_client import InvokeAIClient
 from .sanitize import html_to_text
+from .urls import is_civitai_url
 
-# basicConfig here (not in a __main__ guard) because uvicorn imports this
+# Set up here (not in a __main__ guard) because uvicorn imports this
 # module directly rather than running it as a script — this is the only
 # place the process-wide root logger gets configured. Output goes to
 # stdout/stderr, which the Server Admin supervisor already redirects to
 # /tmp/server-admin/logs/civitai-manager.log.
-logging.basicConfig(level=config.LOG_LEVEL, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+configure_logging(config.LOG_LEVEL)
 logger = logging.getLogger(__name__)
-
-LOGIN_EXEMPT_PATHS = {"/login", "/health"}
 
 TERMINAL_STATUSES = {"completed", "error", "cancelled"}
 MAX_STATUS_POLL_ERRORS = 5
@@ -345,21 +356,21 @@ async def lifespan(app: FastAPI):
         logger.info("civitai_manager shutting down")
 
 
-class SessionAuthMiddleware(BaseHTTPMiddleware):
-    async def dispatch(self, request: Request, call_next):
-        if not (config.AUTH_USERNAME and config.AUTH_PASSWORD):
-            return await call_next(request)
-        path = request.url.path
-        if path in LOGIN_EXEMPT_PATHS or path.startswith("/static/") or request.session.get("authenticated"):
-            return await call_next(request)
-        return RedirectResponse(url=f"/login?next={path}")
-
+login_throttle = LoginThrottle()
 
 app = FastAPI(lifespan=lifespan)
-app.add_middleware(SessionAuthMiddleware)
-# Added last so it runs first (outermost), making request.session available
-# to SessionAuthMiddleware further down the stack.
-app.add_middleware(SessionMiddleware, secret_key=config.SESSION_SECRET, session_cookie="civitai_manager_session")
+# The last one added runs first, so RequireLogin can read request.session.
+app.add_middleware(RequireLogin, config=config, variables=("CIVITAI_MANAGER_USERNAME", "CIVITAI_MANAGER_PASSWORD"))
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=config.SESSION_SECRET,
+    session_cookie="civitai_manager_session",
+    https_only=cookies_need_https(os.environ),
+    # Not "strict", which would show the login page after every click on a link
+    # in RunPod's console. SameOriginOnly is what stops other sites' requests.
+    same_site="lax",
+)
+app.add_middleware(SameOriginOnly)
 BASE_DIR = Path(__file__).resolve().parent
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 templates = Jinja2Templates(directory=BASE_DIR / "templates")
@@ -374,17 +385,24 @@ async def login_form(request: Request, next: str = "/browse"):
 async def login_submit(
     request: Request, username: str = Form(...), password: str = Form(...), next: str = Form("/browse")
 ):
-    next = next if next.startswith("/") else "/browse"
+    next = safe_next(next, "/browse")
+    if wait_s := login_throttle.wait_seconds():
+        error, headers = wait_message(wait_s)
+        return templates.TemplateResponse(
+            request, "login.html", {"next": next, "error": error}, status_code=429, headers=headers
+        )
     if (
         config.AUTH_USERNAME
         and config.AUTH_PASSWORD
         and secrets.compare_digest(username.encode(), config.AUTH_USERNAME.encode())
         and secrets.compare_digest(password.encode(), config.AUTH_PASSWORD.encode())
     ):
+        login_throttle.succeeded()
         request.session["authenticated"] = True
-        logger.info("Login succeeded for user %r", username)
+        logger.info("Login succeeded")
         return RedirectResponse(url=next, status_code=303)
-    logger.warning("Login failed for user %r", username)
+    login_throttle.failed()
+    logger.warning("Login failed for user %r", username[:64])
     return templates.TemplateResponse(
         request, "login.html", {"next": next, "error": "Invalid username or password."}, status_code=401
     )
@@ -578,6 +596,9 @@ async def install(
     model_id: str = Form(""),
     version_id: str = Form(""),
 ):
+    if not is_civitai_url(download_url):
+        logger.warning("Refused an address that is not on CivitAI: %s", download_url[:200])
+        return render_error(request, "That is not a CivitAI download address.")
     logger.info("Install requested: %s", download_url)
     try:
         job = await request.app.state.invokeai.install_model(
@@ -602,7 +623,7 @@ async def install(
 
 
 @app.get("/install/{job_id}/status", response_class=HTMLResponse)
-async def install_status(request: Request, job_id: str, error_streak: int = 0):
+async def install_status(request: Request, job_id: int, error_streak: int = 0):
     try:
         job = await request.app.state.invokeai.get_install_job(job_id)
     except httpx.HTTPError as exc:
@@ -644,6 +665,9 @@ async def download(
     trigger_words: str = Form(""),
     thumbnail_url: str = Form(""),
 ):
+    if not is_civitai_url(download_url):
+        logger.warning("Refused an address that is not on CivitAI: %s", download_url[:200])
+        return render_error(request, "That is not a CivitAI download address.")
     logger.info("Download-to-folder requested: %s -> %s", download_url, filename)
     try:
         gid = await request.app.state.aria2.add_download(download_url, filename, sha256 or None)
@@ -712,7 +736,9 @@ async def download(
 
 
 @app.get("/download/{gid}/status", response_class=HTMLResponse)
-async def download_status(request: Request, gid: str, error_streak: int = 0):
+async def download_status(
+    request: Request, gid: Annotated[str, PathParam(pattern=r"^[0-9a-fA-F]{1,16}$")], error_streak: int = 0
+):
     try:
         job = await request.app.state.aria2.tell_status(gid)
     except httpx.HTTPError as exc:
@@ -854,7 +880,7 @@ async def downloads_install(request: Request, filename: str):
     logger.info("Install-from-download requested: %s", target)
     try:
         job = await request.app.state.invokeai.install_model(
-            str(target), config.CIVITAI_API_TOKEN, inplace=True, config=install_config
+            str(target), inplace=True, config=install_config
         )
     except httpx.HTTPError as exc:
         logger.warning("Install request rejected by InvokeAI for %s", target, exc_info=True)

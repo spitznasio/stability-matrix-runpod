@@ -27,7 +27,7 @@ from server_admin.main import app
 # True and the generator exit cleanly.
 
 
-def test_dashboard_stream_emits_snapshot_then_tick():
+def test_dashboard_stream_emits_snapshot_then_tick(admin_session):
     config = uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning")
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, daemon=True)
@@ -37,7 +37,7 @@ def test_dashboard_stream_emits_snapshot_then_tick():
             time.sleep(0.05)
         port = server.servers[0].sockets[0].getsockname()[1]
 
-        with httpx.Client(timeout=30) as client:
+        with httpx.Client(timeout=30, headers=admin_session) as client:
             with client.stream("GET", f"http://127.0.0.1:{port}/dashboard/stream") as response:
                 assert response.status_code == 200
                 assert response.headers["cache-control"] == "no-cache"
@@ -57,7 +57,7 @@ def test_dashboard_stream_emits_snapshot_then_tick():
         thread.join(timeout=10)
 
 
-def test_dashboard_telemetry_and_network_routes_removed():
+def test_dashboard_telemetry_and_network_routes_removed(admin_session):
     with TestClient(app) as client:
-        assert client.get("/dashboard/telemetry").status_code == 404
-        assert client.get("/dashboard/network").status_code == 404
+        assert client.get("/dashboard/telemetry", headers=admin_session).status_code == 404
+        assert client.get("/dashboard/network", headers=admin_session).status_code == 404

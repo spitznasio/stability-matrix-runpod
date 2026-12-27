@@ -38,7 +38,7 @@ To give one app its own login, set its variables: `CODE_SERVER_PASSWORD`, `INVOK
 
 ## Signing in
 
-RunPod's proxy links are public, so every app requires a login. code-server asks only for the password.
+RunPod's proxy links are public, so every app requires a login. code-server asks only for the password. Logins work only over HTTPS, as on RunPod's links; `ALLOW_HTTP_LOGIN=1` also allows plain HTTP, for example on the pod's public IP. After five wrong passwords, an app makes everybody wait up to 10 seconds between attempts.
 
 **If you didn't set `POD_PASSWORD`,** the pod generated one. Open RunPod's web terminal and run:
 

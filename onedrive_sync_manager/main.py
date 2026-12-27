@@ -1,8 +1,10 @@
 import logging
+import os
 import secrets
 from datetime import datetime, timezone
 from pathlib import Path
 import asyncio
+from urllib.parse import quote
 
 import httpx
 from fastapi import FastAPI, Form, Request
@@ -11,6 +13,15 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.sessions import SessionMiddleware
+
+from server_admin.web_security import (
+    LoginThrottle,
+    SameOriginOnly,
+    configure_logging,
+    cookies_need_https,
+    safe_next,
+    wait_message,
+)
 
 from . import config
 from .onedrive_oauth import (
@@ -30,12 +41,12 @@ from .job_store import (
 )
 from .sync_engine import build_sync_plan, execute_sync_plan
 
-# basicConfig here (not in a __main__ guard) because uvicorn imports this
+# Set up here (not in a __main__ guard) because uvicorn imports this
 # module directly rather than running it as a script — this is the only
 # place the process-wide root logger gets configured. Output goes to
 # stdout/stderr, which the Server Admin supervisor already redirects to
 # /tmp/server-admin/logs/onedrive-sync.log.
-logging.basicConfig(level=config.LOG_LEVEL, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+configure_logging(config.LOG_LEVEL)
 logger = logging.getLogger(__name__)
 
 LOGIN_EXEMPT_PATHS = {"/login", "/health", "/static"}
@@ -49,7 +60,7 @@ class SessionAuthMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
         if request.session.get("authenticated"):
             return await call_next(request)
-        return RedirectResponse(url=f"/login?next={path}", status_code=303)
+        return RedirectResponse(url=f"/login?next={quote(safe_next(path, '/'))}", status_code=303)
 
 
 def _ensure_csrf_token(request: Request) -> str:
@@ -66,6 +77,8 @@ def _validate_csrf_token(request: Request, token: str) -> bool:
     return bool(expected) and secrets.compare_digest(expected, token)
 
 
+login_throttle = LoginThrottle()
+
 BASE_DIR = Path(__file__).resolve().parent
 app = FastAPI(title="OneDrive Sync Manager")
 app.add_middleware(SessionAuthMiddleware)
@@ -73,9 +86,10 @@ app.add_middleware(
     SessionMiddleware,
     secret_key=config.SESSION_SECRET,
     session_cookie=config.SESSION_COOKIE,
-    https_only=True,
+    https_only=cookies_need_https(os.environ),
     same_site="lax",
 )
+app.add_middleware(SameOriginOnly)
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 templates = Jinja2Templates(directory=BASE_DIR / "templates")
 
@@ -119,7 +133,7 @@ async def login_form(request: Request, next: str = "/dashboard"):
     token = _ensure_csrf_token(request)
     if request.session.get("authenticated"):
         return RedirectResponse(url="/dashboard", status_code=303)
-    next_url = next if next.startswith("/") else "/dashboard"
+    next_url = safe_next(next, "/dashboard")
     return templates.TemplateResponse(
         request,
         "login.html",
@@ -147,17 +161,28 @@ async def login_submit(
             status_code=400,
         )
 
-    next_url = next if next.startswith("/") else "/dashboard"
-    valid_user = config.AUTH_USERNAME and secrets.compare_digest(username, config.AUTH_USERNAME)
+    next_url = safe_next(next, "/dashboard")
+    if wait_s := login_throttle.wait_seconds():
+        error, headers = wait_message(wait_s)
+        return templates.TemplateResponse(
+            request,
+            "login.html",
+            {"next": next_url, "error": error, "csrf_token": _ensure_csrf_token(request)},
+            status_code=429,
+            headers=headers,
+        )
+    valid_user = config.AUTH_USERNAME and secrets.compare_digest(username.encode(), config.AUTH_USERNAME.encode())
     valid_password = config.verify_password(password)
 
     if valid_user and valid_password:
         request.session["authenticated"] = True
         request.session["username"] = config.AUTH_USERNAME
-        logger.info("Login succeeded for user %r", username)
+        login_throttle.succeeded()
+        logger.info("Login succeeded")
         return RedirectResponse(url=next_url, status_code=303)
 
-    logger.warning("Login failed for user %r", username)
+    login_throttle.failed()
+    logger.warning("Login failed for user %r", username[:64])
     return templates.TemplateResponse(
         request,
         "login.html",

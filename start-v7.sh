@@ -37,12 +37,13 @@ rm -f /workspace/server-admin/.write-test
 
 # --- Settings and logins -----------------------------------------------------
 # Values saved on Server Admin's Environment page win over the template's.
-if [ -f /workspace/server-admin/env-overrides.env ]; then
-    set -a
-    # shellcheck disable=SC1091
-    source /workspace/server-admin/env-overrides.env
-    set +a
+# Never source that file: whatever can write to the volume could run commands.
+if overrides="$("$APPS_PYTHON" -m server_admin.env_vars)"; then
+    eval "$overrides"
+else
+    log "Could not read the settings saved in Server Admin; using the template's"
 fi
+unset overrides
 
 # Nothing may start without its login, so a failure here ends the boot.
 if ! logins="$("$APPS_PYTHON" -m server_admin.credentials)"; then

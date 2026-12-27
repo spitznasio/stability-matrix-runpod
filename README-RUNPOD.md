@@ -38,13 +38,17 @@ If you're deploying from the RunPod template, this is already set — just make 
 | Variable | Required? | Purpose |
 | --- | --- | --- |
 | `CIVITAI_API_TOKEN` | Recommended | Lets InvokeAI and the CivitAI Manager download from CivitAI without auth errors. Get one from [CivitAI Settings](https://civitai.com/user/account) → API Keys. |
-| `CIVITAI_MANAGER_USERNAME` / `CIVITAI_MANAGER_PASSWORD` | Optional | Set both to require login on the CivitAI Manager UI (port 8000). Leave either unset to leave it open. |
+| `POD_USERNAME` / `POD_PASSWORD` | **Recommended** | Login for CivitAI Manager, Server Admin, OneDrive Sync Manager and code-server (which asks only for the password). Set the password before the first start. The username defaults to `admin`; without a password, the pod generates one. |
+| `ALLOW_OPEN_INVOKEAI` | Optional | `1` opens InvokeAI on port 9090 to anybody with the link. InvokeAI v6 has no login, so by default it listens only inside the pod. |
+| `ALLOW_HTTP_LOGIN` | Optional | `1` allows logins over plain HTTP, for example on the pod's public IP. RunPod's proxy links don't need it. |
+| `CODE_SERVER_PASSWORD` | Optional | A separate password for code-server. |
+| `CIVITAI_MANAGER_USERNAME` / `CIVITAI_MANAGER_PASSWORD` | Optional | A separate login for CivitAI Manager (port 8000). |
 | `CIVITAI_MANAGER_SESSION_SECRET` | Optional | Signs the CivitAI Manager session cookie. If unset, a new one is generated on every restart, which logs everyone out. |
 | `CIVITAI_DOWNLOAD_DIR` | Optional | Destination folder for the CivitAI Manager's "Download to folder" (aria2) path. Defaults to `/workspace/civitai-downloads`. |
-| `SERVER_ADMIN_USERNAME` / `SERVER_ADMIN_PASSWORD` | **Strongly recommended** | Set both to require login on the Server Admin dashboard (port 8001). This app can stop/start every other service, so leaving it open is higher-risk than leaving CivitAI Manager open. |
+| `SERVER_ADMIN_USERNAME` / `SERVER_ADMIN_PASSWORD` | Optional | A separate login for Server Admin (port 8001). |
 | `SERVER_ADMIN_SESSION_SECRET` | Optional | Signs the Server Admin session cookie. If unset, a new one is generated on every restart, which logs everyone out. |
-| `ONEDRIVE_MANAGER_USERNAME` | Required for OneDrive Sync Manager | Local login username for the OneDrive Sync Manager UI (port 8002). |
-| `ONEDRIVE_MANAGER_PASSWORD_HASH` | Required for OneDrive Sync Manager | Bcrypt hash for local login password. Generate with `python -c "from passlib.context import CryptContext; print(CryptContext(schemes=['bcrypt']).hash('your-password'))"`. |
+| `ONEDRIVE_MANAGER_USERNAME` | Optional | A separate username for OneDrive Sync Manager (port 8002). |
+| `ONEDRIVE_MANAGER_PASSWORD_HASH` | Optional | Bcrypt hash of a separate password for OneDrive Sync Manager. Generate with `python -c "from passlib.context import CryptContext; print(CryptContext(schemes=['bcrypt']).hash('your-password'))"`. |
 | `ONEDRIVE_MANAGER_SESSION_SECRET` | Recommended | Signs the OneDrive Sync Manager session cookie. If unset, a new one is generated on every restart and all sessions are invalidated. |
 | `ONEDRIVE_CLIENT_ID` | Required for OneDrive Sync Manager | App registration client ID used for delegated OAuth sign-in. The app must allow public client/device-code flow. |
 | `ONEDRIVE_TENANT_ID` | Optional | Defaults to `common`. Set to your tenant ID for single-tenant auth. |
@@ -54,6 +58,8 @@ If you're deploying from the RunPod template, this is already set — just make 
 | `ONEDRIVE_SYNC_JOB_HISTORY_MAX_JOBS` | Optional | Defaults to `250`. Oldest sync jobs are pruned automatically. |
 | `ONEDRIVE_SYNC_JOB_MAX_EVENTS` | Optional | Defaults to `200`. Oldest events per job are pruned automatically. |
 | `PYTORCH_CUDA_ALLOC_CONF` | Optional | Defaults to `backend:cudaMallocAsync`. If you hit out-of-memory errors during generation, try `max_split_size_mb:512,expandable_segments:True` or `garbage_collection_threshold:0.8` instead. |
+
+If you set no `POD_PASSWORD`, the pod generates one at first start. To read it, run `cat /workspace/server-admin/credentials.env` over SSH or in RunPod's web terminal.
 
 ## 4. Start the pod
 
@@ -65,7 +71,14 @@ Click **Start Pod**. Wait ~2 minutes for services to boot, then open the proxy l
 
 ### InvokeAI (port 9090) — generate images
 
-1. Open the **9090** proxy link.
+InvokeAI v6 has no login, and RunPod's proxy links are public. So InvokeAI listens only inside the pod unless you choose otherwise:
+
+- **SSH tunnel (private):** run `ssh -L 9090:localhost:9090 root@<pod-ip> -p <ssh-port>` on your computer, then open <http://localhost:9090>. This needs `22/tcp` exposed and a public IP.
+- **Public link:** set `ALLOW_OPEN_INVOKEAI=1`, or set it on Server Admin's **Environment** page and restart InvokeAI. Anybody with the **9090** link can then use InvokeAI and see your images.
+
+Then:
+
+1. Open InvokeAI at one of those addresses.
 2. Enter a prompt and click **Generate**.
 3. View or download results from the history panel.
 
@@ -95,8 +108,6 @@ Then use the **Downloads** tab to see all downloaded files, check which are inst
 3. Use the **Services** page to start/stop/restart InvokeAI, code-server, CivitAI Manager, the aria2 RPC daemon, or OneDrive Sync Manager.
 4. Use the **Logs** page to tail any managed service's output.
 
-Set `SERVER_ADMIN_USERNAME` / `SERVER_ADMIN_PASSWORD` to require login — since this app can stop/start every other service, leaving it open is riskier than leaving CivitAI Manager open.
-
 ### code-server (port 8080) — terminal access
 
 1. Open the **8080** proxy link — this is VS Code running in your browser.
@@ -108,13 +119,13 @@ Set `SERVER_ADMIN_USERNAME` / `SERVER_ADMIN_PASSWORD` to require login — since
 ### OneDrive Sync Manager (port 8002) — manual local-to-OneDrive sync
 
 1. Open the **8002** proxy link.
-2. Sign in using `ONEDRIVE_MANAGER_USERNAME` and the password corresponding to `ONEDRIVE_MANAGER_PASSWORD_HASH`.
+2. Sign in with the pod's login, or OneDrive Sync Manager's own if you set one.
 3. Click **Connect OneDrive**.
 4. Complete Microsoft device-code sign-in using the code shown in the app.
 5. Run **Dry-Run** to preview uploads from `/workspace` (or your configured base root).
 6. Click **Start Sync Job** to run one-way upload sync.
 
-Uploads are scoped to the OneDrive app folder (`Apps/<your-app-name>`). The configured remote folder is a subpath inside that app folder.
+The pod's own passwords, tokens and InvokeAI database are never uploaded. Uploads are scoped to the OneDrive app folder (`Apps/<your-app-name>`). The configured remote folder is a subpath inside that app folder.
 
 #### Sync job lifecycle and cancellation
 

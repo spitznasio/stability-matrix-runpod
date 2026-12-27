@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import fnmatch
 import logging
+import os
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -14,6 +15,35 @@ logger = logging.getLogger(__name__)
 
 SMALL_UPLOAD_LIMIT = 4 * 1024 * 1024
 UPLOAD_CHUNK_SIZE = 5 * 1024 * 1024
+
+WORKSPACE = Path("/workspace")
+_SYSTEM_DIRS = ("/etc", "/proc", "/root", "/run")
+
+
+def _is_protected(path: Path) -> bool:
+    """Whether this is one of the pod's own files that hold passwords, tokens or
+    accounts. Those are never uploaded, whatever folder or pattern was chosen."""
+    path = path.resolve()
+    folders = [Path(name) for name in _SYSTEM_DIRS]
+    folders += [
+        WORKSPACE / "server-admin",
+        WORKSPACE / "onedrive_sync_manager",
+        WORKSPACE / ".cache" / "huggingface" / "token",
+        WORKSPACE / ".cache" / "huggingface" / "stored_tokens",
+    ]
+    for root in {WORKSPACE / "invokeai", WORKSPACE / "invokeai7", Path(os.environ.get("INVOKEAI_ROOT") or WORKSPACE / "invokeai")}:
+        folders.append(root / "databases")
+        # Includes the copies InvokeAI makes when it upgrades the file.
+        if path.parent == root.resolve() and path.name.startswith("invokeai.yaml"):
+            return True
+    return any(path.is_relative_to(folder.resolve()) for folder in folders)
+
+
+def _file_to_upload(local_path: str | Path, root: Path) -> Path | None:
+    """The real file behind a path, or None if it must not be uploaded: it is
+    protected, or a link that leads out of the sync folder."""
+    real = Path(local_path).resolve()
+    return real if real.is_relative_to(root.resolve()) and not _is_protected(real) else None
 
 
 def _normalize_globs(globs_csv: str) -> list[str]:
@@ -35,6 +65,8 @@ def _resolve_local_root(base_root: str, local_subpath: str) -> Path:
         raise ValueError("Selected path escapes allowed sync root")
     if not candidate.exists() or not candidate.is_dir():
         raise ValueError("Selected local path does not exist or is not a directory")
+    if _is_protected(candidate):
+        raise ValueError("This folder holds the pod's passwords or accounts, so it can't be synced")
     return candidate
 
 
@@ -117,6 +149,7 @@ async def build_sync_plan(
     conflict_behavior: str,
     force_rescan: bool = False,
 ) -> dict[str, Any]:
+    sync_root = Path(base_root).resolve()
     local_root = _resolve_local_root(base_root, local_subpath)
     includes = _normalize_globs(include_globs)
     excludes = _normalize_globs(exclude_globs)
@@ -124,6 +157,7 @@ async def build_sync_plan(
     headers = {"Authorization": f"Bearer {access_token}"}
     plan_items: list[dict[str, Any]] = []
     skipped = 0
+    protected = 0
     manifest_hits = 0
     manifest = load_manifest()
 
@@ -134,6 +168,9 @@ async def build_sync_plan(
             rel_path = path.relative_to(local_root).as_posix()
             if not _is_included(rel_path, includes, excludes):
                 skipped += 1
+                continue
+            if _file_to_upload(path, sync_root) is None:
+                protected += 1
                 continue
 
             remote_path = f"{remote_folder.strip('/')}/{rel_path}" if remote_folder.strip("/") else rel_path
@@ -176,22 +213,24 @@ async def build_sync_plan(
     bytes_total = sum(item["size"] for item in uploads)
 
     logger.info(
-        "Sync plan built for %s -> %s: %d to upload, %d unchanged, %d excluded",
+        "Sync plan built for %s -> %s: %d to upload, %d unchanged, %d excluded, %d protected",
         local_root,
         remote_folder.strip("/"),
         len(uploads),
         len(unchanged),
         skipped,
+        protected,
     )
 
     return {
+        "sync_root": str(sync_root),
         "local_root": str(local_root),
         "remote_folder": remote_folder.strip("/"),
         "summary": {
             "scanned_files": len(plan_items),
             "to_upload": len(uploads),
             "unchanged": len(unchanged),
-            "excluded": skipped,
+            "excluded": skipped + protected,
             "manifest_hits": manifest_hits,
             "force_rescan": force_rescan,
             "bytes_to_upload": bytes_total,
@@ -279,16 +318,20 @@ async def execute_sync_plan(
         for item in upload_items:
             size = item["size"]
             await event_callback(f"Uploading {item['relative_path']} ({size} bytes)")
+            # Checked again because the file may have changed since the plan.
+            local_path = _file_to_upload(item["local_path"], Path(plan["sync_root"]))
+            if local_path is None:
+                raise ValueError(f"{item['relative_path']} may not be uploaded")
             attempt = 0
             while True:
                 try:
                     if size <= SMALL_UPLOAD_LIMIT:
-                        await _upload_small_file(client, headers, item["local_path"], item["remote_path"])
+                        await _upload_small_file(client, headers, str(local_path), item["remote_path"])
                     else:
                         await _upload_large_file(
                             client,
                             headers,
-                            item["local_path"],
+                            str(local_path),
                             item["remote_path"],
                             conflict_behavior=conflict_behavior,
                         )

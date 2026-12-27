@@ -1,6 +1,9 @@
 import asyncio
+import html
 import json
+import os
 import secrets
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -9,7 +12,6 @@ from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Stre
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
-from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
 from . import config, env_vars
@@ -21,8 +23,14 @@ from .telemetry import broadcast, gpu as gpu_telemetry, health as health_telemet
 from .telemetry.gpu import get_gpu_telemetry
 from .telemetry.network import get_network_telemetry
 from .telemetry.system import get_system_telemetry
-
-LOGIN_EXEMPT_PATHS = {"/login", "/health"}
+from .web_security import (
+    LoginThrottle,
+    RequireLogin,
+    SameOriginOnly,
+    cookies_need_https,
+    safe_next,
+    wait_message,
+)
 
 
 @asynccontextmanager
@@ -44,21 +52,21 @@ async def lifespan(app: FastAPI):
         gpu_telemetry.shutdown_nvml()
 
 
-class SessionAuthMiddleware(BaseHTTPMiddleware):
-    async def dispatch(self, request: Request, call_next):
-        if not (config.AUTH_USERNAME and config.AUTH_PASSWORD):
-            return await call_next(request)
-        path = request.url.path
-        if path in LOGIN_EXEMPT_PATHS or path.startswith("/static/") or request.session.get("authenticated"):
-            return await call_next(request)
-        return RedirectResponse(url=f"/login?next={path}")
-
+login_throttle = LoginThrottle()
 
 app = FastAPI(lifespan=lifespan)
-app.add_middleware(SessionAuthMiddleware)
-# Added last so it runs first (outermost), making request.session available
-# to SessionAuthMiddleware further down the stack.
-app.add_middleware(SessionMiddleware, secret_key=config.SESSION_SECRET, session_cookie="server_admin_session")
+# The last one added runs first, so RequireLogin can read request.session.
+app.add_middleware(RequireLogin, config=config, variables=("SERVER_ADMIN_USERNAME", "SERVER_ADMIN_PASSWORD"))
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=config.SESSION_SECRET,
+    session_cookie="server_admin_session",
+    https_only=cookies_need_https(os.environ),
+    # Not "strict", which would show the login page after every click on a link
+    # in RunPod's console. SameOriginOnly is what stops other sites' requests.
+    same_site="lax",
+)
+app.add_middleware(SameOriginOnly)
 
 BASE_DIR = Path(__file__).resolve().parent
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
@@ -87,15 +95,23 @@ async def login_form(request: Request, next: str = "/dashboard"):
 async def login_submit(
     request: Request, username: str = Form(...), password: str = Form(...), next: str = Form("/dashboard")
 ):
-    next = next if next.startswith("/") else "/dashboard"
+    next = safe_next(next, "/dashboard")
+    if wait_s := login_throttle.wait_seconds():
+        error, headers = wait_message(wait_s)
+        return templates.TemplateResponse(
+            request, "login.html", {"next": next, "error": error}, status_code=429, headers=headers
+        )
     if (
         config.AUTH_USERNAME
         and config.AUTH_PASSWORD
         and secrets.compare_digest(username.encode(), config.AUTH_USERNAME.encode())
         and secrets.compare_digest(password.encode(), config.AUTH_PASSWORD.encode())
     ):
+        login_throttle.succeeded()
         request.session["authenticated"] = True
         return RedirectResponse(url=next, status_code=303)
+    login_throttle.failed()
+    print(f"[server-admin] Login failed for user {username[:64]!r}", file=sys.stderr)
     return templates.TemplateResponse(
         request, "login.html", {"next": next, "error": "Invalid username or password."}, status_code=401
     )
@@ -329,7 +345,7 @@ async def services_control(request: Request, key: str, action: str):
 async def logs_page(request: Request, service: str = "invokeai", lines: int = config.LOG_TAIL_LINES):
     lines = min(lines, config.MAX_LOG_TAIL_LINES)
     try:
-        log_lines = tail_log(service, lines)
+        log_lines = await run_in_threadpool(tail_log, service, lines)
     except KeyError:
         return render_error(request, f"Unknown service: {service}", status_code=404)
     return templates.TemplateResponse(
@@ -343,7 +359,7 @@ async def logs_page(request: Request, service: str = "invokeai", lines: int = co
 async def logs_tail(request: Request, service: str = "invokeai", lines: int = config.LOG_TAIL_LINES):
     lines = min(lines, config.MAX_LOG_TAIL_LINES)
     try:
-        log_lines = tail_log(service, lines)
+        log_lines = await run_in_threadpool(tail_log, service, lines)
     except KeyError:
         return render_error(request, f"Unknown service: {service}", status_code=404)
     return templates.TemplateResponse(
@@ -434,14 +450,18 @@ async def environment_save(request: Request, key: str, value: str = Form("")):
         spec = env_vars.get_spec(key)
     except KeyError:
         return render_error(request, f"Unknown environment variable: {key}", status_code=404)
-    skip_write = spec.sensitive and not value and bool(env_vars.current_value(key))
-    if not skip_write:
+    # A blank secret would switch a protection off; "Clear override" removes one.
+    if not (spec.sensitive and not value.strip()):
         try:
             await run_in_threadpool(env_vars.set_value, key, value)
+        except ValueError as exc:
+            message = f"{key} was not saved: {exc}"
+            if is_htmx(request):
+                return HTMLResponse(f'<tr><td colspan="5"><p class="error-banner">{html.escape(message)}</p></td></tr>')
+            return render_error(request, message, status_code=400)
         except OSError as exc:
             message = f"Applied in memory, but failed to save to disk: {exc}"
             if is_htmx(request):
-                import html
                 return HTMLResponse(
                     f'<tr><td colspan="5"><p class="error-banner">{html.escape(message)}</p></td></tr>',
                     status_code=500,
@@ -461,7 +481,6 @@ async def environment_clear(request: Request, key: str):
     except OSError as exc:
         message = f"Applied in memory, but failed to save to disk: {exc}"
         if is_htmx(request):
-            import html
             return HTMLResponse(
                 f'<tr><td colspan="5"><p class="error-banner">{html.escape(message)}</p></td></tr>',
                 status_code=500,

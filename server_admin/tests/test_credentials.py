@@ -9,6 +9,7 @@ import pytest
 
 from server_admin import credentials
 
+V7 = {"REQUIRE_LOGIN": "1"}
 ROOT = Path(__file__).resolve().parents[2]
 PASSWORD_KEYS = (
     "POD_PASSWORD",
@@ -52,15 +53,22 @@ def test_generates_once_and_reuses(tmp_path):
 
 
 def test_pod_password_applies_everywhere(tmp_path):
-    out = credentials.resolve({"POD_USERNAME": "tom", "POD_PASSWORD": "secret"}, tmp_path / "c")
+    out = credentials.resolve({**V7, "POD_USERNAME": "tom", "POD_PASSWORD": "secret"}, tmp_path / "c")
     assert {out[k] for k in PASSWORD_KEYS} == {"secret"}
     assert {out[k] for k in USERNAME_KEYS} == {"tom"}
     assert bcrypt.checkpw(b"secret", out["ONEDRIVE_MANAGER_PASSWORD_HASH"].encode())
 
 
 def test_username_defaults_to_admin(tmp_path):
-    out = credentials.resolve({"POD_PASSWORD": "secret"}, tmp_path / "c")
+    out = credentials.resolve({**V7, "POD_PASSWORD": "secret"}, tmp_path / "c")
     assert {out[k] for k in USERNAME_KEYS} == {"admin"}
+
+
+def test_v6_gets_no_invokeai_login(tmp_path):
+    """v6 has none, and CivitAI Manager would try to sign in with it."""
+    out = credentials.resolve({"POD_PASSWORD": "secret"}, tmp_path / "c")
+    assert not [key for key in out if key.startswith("INVOKE_")]
+    assert out["CODE_SERVER_PASSWORD"] == out["SERVER_ADMIN_PASSWORD"] == "secret"
 
 
 def test_app_specific_value_wins(tmp_path):
